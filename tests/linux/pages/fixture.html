@@ -25,7 +25,7 @@
 <div class="row"><label for="button">Bouton</label><button id="button">Bouton</button></div>
 <div class="row"><label for="checkbox">Case</label><input id="checkbox" type="checkbox"><span>Case à cocher</span></div>
 <div class="row"><label for="entry">Texte</label><input id="entry" type="text" placeholder="Champ de texte"></div>
-<div class="row"><label for="password">Mot de passe</label><input id="password" type="password"></div>
+<div class="row"><label for="password">Mot de passe</label><input id="password" type="password"><button id="fill">Remplir le mot de passe</button></div>
 <div class="row"><label for="slider">Curseur</label><input id="slider" type="range" min="0" max="100" value="0"></div>
 <div class="row"><label id="list-label">Liste</label><div id="list" role="listbox" aria-labelledby="list-label" tabindex="0"></div></div>
 <div class="row"><label for="dropdown">Liste déroulante</label>
@@ -79,6 +79,13 @@ document.getElementById("checkbox").addEventListener("change", (e) => { log("val
 document.getElementById("entry").addEventListener("input", (e) => { log("text", { control: "entry", value: e.target.value }); bump("texte"); });
 // A password field's value never reaches the log: only its length.
 document.getElementById("password").addEventListener("input", (e) => { log("text", { control: "password", length: e.target.value.length }); bump("texte"); });
+// The page fills its own password field (US-089): AT-SPI writes no text
+// into a Chromium web field, and a selftest injects no key for it.
+document.getElementById("fill").addEventListener("click", () => {
+  const field = document.getElementById("password");
+  field.value = "s3cret";
+  log("text", { control: "password", length: field.value.length });
+});
 document.getElementById("slider").addEventListener("input", (e) => { log("value", { control: "slider", value: Number(e.target.value) }); bump("valeurs"); });
 document.getElementById("dropdown").addEventListener("change", (e) => { log("value", { control: "dropdown", value: e.target.selectedIndex }); bump("valeurs"); });
 document.getElementById("textview").addEventListener("beforeinput", (e) => { if (e.data) { log("text", { control: "textview", inserted: e.data }); bump("texte"); } });

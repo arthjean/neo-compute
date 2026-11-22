@@ -763,7 +763,14 @@ fn rereadElement(ctx: anytype, id: u32, id_text: []const u8) Result {
 /// (US-049), and no capture is taken. With `gone`, the wait ends when
 /// nothing matches any more, or when the window itself is closed.
 fn findWaiting(ctx: anytype, q: uitree.Query, query: []const u8, window: ?u64, wait_ms: u32, gone: bool) Result {
-    const by_events = ctx.session.background and window != null;
+    const always = comptime eventsAlways(@typeInfo(@TypeOf(ctx.backend)).pointer.child);
+    // A backend that settles on events in every mode watches the window it
+    // reads: the named one, else the one in front (US-088).
+    const watched: ?u64 = window orelse if (always and !ctx.session.background) ctx.backend.foregroundWindow() else null;
+    const by_events = (ctx.session.background or always) and watched != null;
+    // Changes without an event (a GTK 4 Scale's value, audit 5.2) are
+    // caught by a search at least every `reread_ms` there.
+    const research_cap: u64 = if (always) ctx.session.reread_ms else research_max_ms;
     const ms = std.time.ns_per_ms;
     const start = timing.now(ctx.io);
     const deadline = start + @as(i96, wait_ms) * ms;
@@ -775,8 +782,20 @@ fn findWaiting(ctx: anytype, q: uitree.Query, query: []const u8, window: ?u64, w
     // A GDI look copies the window's area with BitBlt: it runs only as
     // often as a search may, and less often for a large window (`lookMs`).
     var poll_ms: u64 = wait_poll_ms;
+    // On a backend that waits on events in every mode, a target that never
+    // stops changing (a page rewriting its text at 20 Hz, US-088) spaces
+    // its searches: each one a change called for and that found nothing
+    // doubles the gap, up to `research_cap`; a quiet `research_cap` starts
+    // again from `research_min_ms` (Chromium sends its events in bursts
+    // more than 100 ms apart, measured).
+    var burst: u6 = 0;
+    var last_change: i96 = start;
+    var by_change = false;
+    var seen_events: ?u64 = null;
     while (true) {
         _ = scratch.reset(.retain_capacity);
+        if (by_change and burst < 4) burst += 1;
+        by_change = false;
         // The state the search sees: a change from now on calls for another.
         // The look taken here drains the dirty rects from before the search
         // and gives GDI its first fingerprint, so neither starts a search
@@ -784,7 +803,9 @@ fn findWaiting(ctx: anytype, q: uitree.Query, query: []const u8, window: ?u64, w
         const before = Watch.target(ctx, window);
         var area = before.area;
         var stamp = ctx.backend.topWindowStamp();
-        var events: ?u64 = if (by_events) ctx.backend.windowEvents(window.?) else null;
+        var events: ?u64 = if (by_events) ctx.backend.windowEvents(watched.?) else null;
+        // A change while the last search ran.
+        if (events != null and seen_events != null and events.? != seen_events.?) last_change = timing.now(ctx.io);
         if (!by_events) switch (Watch.look(ctx, before)) {
             .failed => {},
             .frame => |f| {
@@ -810,6 +831,7 @@ fn findWaiting(ctx: anytype, q: uitree.Query, query: []const u8, window: ?u64, w
         } else if (found.matched > 0) return Result.text(request_arena.dupe(u8, found.result.blocks[0].text) catch oom);
         // Watch until the next search is due.
         var pending = false;
+        var polls: u32 = 0;
         while (true) {
             const t = timing.now(ctx.io);
             if (t >= deadline) {
@@ -817,20 +839,36 @@ fn findWaiting(ctx: anytype, q: uitree.Query, query: []const u8, window: ?u64, w
                 if (gone) return Result.err(fmt(request_arena, "Élément « {s} » toujours présent après {d} ms", .{ query, wait_ms }));
                 return Result.err(fmt(request_arena, "Aucun élément « {s} » après {d} ms : vérifie la requête ou augmente wait_ms", .{ query, wait_ms }));
             }
-            if (t - searched >= research_max_ms * ms or (pending and t - searched >= research_min_ms * ms)) break;
+            const gap: u64 = if (always) @min(@as(u64, research_min_ms) << burst, research_cap) else research_min_ms;
+            if (t - searched >= research_cap * ms) break;
+            if (pending and t - searched >= gap * ms) {
+                by_change = true;
+                break;
+            }
             const left: u64 = @intCast(deadline - t);
             if (!ctx.sleep(@min(poll_ms * ms, left))) return Result.err("ui_find annulé");
-            const at = Watch.target(ctx, window);
-            const now_stamp = ctx.backend.topWindowStamp();
-            if (!sameRect(area, at.area) or now_stamp != stamp) pending = true;
-            area = at.area;
-            stamp = now_stamp;
+            // Where an event tells of each change, the window list (a
+            // round trip to the compositor) is read every fifth poll.
+            polls +%= 1;
+            const look_now = !always or polls % 5 == 0;
+            const at: Watch.Target = if (look_now) Watch.target(ctx, window) else .{ .area = area, .index = 0 };
+            if (look_now) {
+                const now_stamp = ctx.backend.topWindowStamp();
+                if (!sameRect(area, at.area) or now_stamp != stamp) pending = true;
+                area = at.area;
+                stamp = now_stamp;
+            }
             if (by_events) {
                 // A refused hook leaves the window and the one-second
                 // searches.
-                const now_events = ctx.backend.windowEvents(window.?);
-                if (now_events != null and events != null and now_events.? != events.?) pending = true;
+                const now_events = ctx.backend.windowEvents(watched.?);
+                const now = timing.now(ctx.io);
+                if (now_events != null and events != null and now_events.? != events.?) {
+                    last_change = now;
+                    pending = true;
+                } else if (now - last_change >= research_cap * ms) burst = 0;
                 events = now_events;
+                seen_events = now_events;
             } else switch (Watch.look(ctx, at)) {
                 // Without a capture (secure desktop), only the window and
                 // the one-second searches remain.
@@ -1822,8 +1860,15 @@ fn intoView(ctx: anytype, t: Elem, first: uitree.Live) IntoView {
             else => return .{ .failed = .{ .why = "conteneur défilable illisible", .moved = true } },
         };
         if (sameScroll(host.scroll, after.scroll)) {
-            // At its limit, or a provider that reports a moment later.
+            // At its limit, or a provider that reports a moment later: GTK 4
+            // lays out on its next frame, so the element read right after
+            // the last increment may still show where it was.
             if (!ctx.sleep(verify_poll_ms * ms)) return .cancelled;
+            live = switch (liveOf(ctx, t.window, t.key, .all)) {
+                .ok => |l| l,
+                else => return .gone,
+            };
+            if (!live.offscreen) break;
             after = switch (liveOf(ctx, t.window, host_key, .all)) {
                 .ok => |l| l,
                 else => return .{ .failed = .{ .why = "conteneur défilable illisible", .moved = true } },
@@ -1941,6 +1986,13 @@ pub fn settle(ctx: anytype, timeout_ms: u32, window: ?u64) Settled {
     }
 }
 
+/// Whether the backend settles and waits on its change events in every
+/// mode, not only in background mode (Linux, US-088): AT-SPI reports each
+/// change of an application, and the screen is not read.
+fn eventsAlways(comptime Backend: type) bool {
+    return @hasDecl(Backend, "settles_on_events") and Backend.settles_on_events;
+}
+
 /// What the result says when the event hook was refused and the tree
 /// re-read alone settled (US-048).
 pub const reread_note = "stabilisation par relecture";
@@ -2040,8 +2092,10 @@ pub fn observeWith(ctx: anytype, r: Result, observe: ?Observe, settle_timeout_ms
     const timeout = settle_timeout_ms orelse default_settle_ms;
     var reread = false;
     // The pixels around a covered target are the user's: background mode
-    // settles on the target's own change events.
-    const settled = if (ctx.session.background and window != null) blk: {
+    // settles on the target's own change events, and so does a backend
+    // whose events tell of every change in any mode (US-088).
+    const always = comptime eventsAlways(@typeInfo(@TypeOf(ctx.backend)).pointer.child);
+    const settled = if ((ctx.session.background or always) and window != null) blk: {
         const s = settleEvents(ctx, timeout, window.?);
         reread = s.reread;
         break :blk s.settled;

@@ -219,3 +219,30 @@ Mesurées dans la session `gnome` du lanceur (gnome-shell 51.1 sans écran, `zig
 - Mesure de la cause, prédictions écrites avant la passe (`input-probe --real-session --panel 10`, le pointeur EI au-dessus de la barre du haut, que seul le Shell reçoit ; F15 remise à la fixture) : mouvements comptés > 0, touches 0. Résultat : **200 mouvements sur 200 à chacun des trois points, 0 touche**. Sur le backend natif, aucun point d'écoute d'une extension ne voit un événement que Mutter remet à un client Wayland ; il voit chacun de ceux que Mutter garde pour le Shell. Le gnome-shell sans écran du banc, lui, laisse les trois points voir les événements remis à ses clients. Conséquence : aucune extension ne peut classer un par un les événements remis aux applications sur une vraie session. `last-device-changed` est le seul signal qu'une extension reçoit pour chacun d'eux : le mécanisme par changement de périphérique n'est pas seulement le meilleur, il est le seul possible. L'instrument par événement reste un outil du banc et des événements que garde le Shell.
 - Critère de US-083 amendé en conséquence (réponse d'Arthur, 2026-11-22 : « Ok vas-y ») : sur la session réelle, A24 se juge sur l'unité du kill switch et sur le seat ; le classement par événement se juge sur le banc.
 - **Verdict : A24 validée.** 100 % des changements vers EI classés injectés (219 puis 220), 100 % des gestes uinput classés physiques (60 sur 60, deux fois), chaque geste signalé au p95 sous 5 ms (budget 50 ms), et chacun des 14 périphériques à nœud de la session d'Arthur, ses souris et clavier SteelSeries compris, classé physique. Sur le banc, chaque événement injecté classé injecté, à chacun des trois points (`input-classify`). US-094 peut s'appuyer sur ce classement.
+
+## Mesures d'EP-023 (2026-11-22)
+
+Mesurées dans la session `gnome` du lanceur (gnome-shell 51.1 sans écran, GTK 4, Google Chrome, `zig build session -- gnome selftest`).
+
+### A33 : lien entre fenêtre et racine AT-SPI
+
+- Verdict : **validée pour GTK 4, pas pour Chrome**. Mutter rend `a11y-dbus-name` et `a11y-object-path` pour la fixture GTK 4 dès que le bus d'accessibilité tourne : la fenêtre se relie à son cadre sans appel (contrôle `ui`, « linked by Mutter's a11y-dbus-name and a11y-object-path »).
+- Chrome ne les remplit pas : sa fenêtre se relie par le pid et le titre du cadre (« page by pid and frame title »). Chrome expose un second cadre du même pid, la bulle « Translate this page? » (rôle `ALERT`), d'un autre titre : il ne crée pas d'ambiguïté. Deux cadres du même pid et du même titre donnent le message de US-086 sans lecture (test `two frames of one process` dans `atspi/access.zig`).
+
+### A32 : coordonnées d'écran des éléments
+
+- Verdict : **validée**. Origine du cadre de la fenêtre (extension, en pixels logiques) plus coordonnées AT-SPI `WINDOW`, converties en pixels physiques par la disposition des écrans : sur 20 contrôles et étiquettes de la fixture, chaque centre tombe dans le rectangle que la fixture écrit (origine du tampon plus coordonnées de sa surface), avec un écart de 0 px aux échelles 1, 1,5 et 2 (contrôle `ui-coords`).
+- Les coordonnées `WINDOW` de GTK 4 partent du cadre, ombre exclue : le tampon d'une fenêtre à décorations côté client commence 14 px à gauche et 12 px au-dessus, ce qui est l'écart entre le tampon et le cadre de l'extension.
+- À l'échelle 2, la fixture (1000x800 logiques) dépasse l'écran de 960x540 : `ui_tree` élague ce qui est sous le bord, et le contrôle cherche chaque élément par `ui_find`, qui rend aussi le rectangle d'un élément hors écran.
+
+### Autres mesures d'EP-023
+
+- `ui_tree` : fixture p95 8,8 ms (budget 50), page Chrome p95 5,0 ms (budget 120) sur 20 appels.
+- GTK 4 : `Cache.GetItems` ne rend que les objets déjà exportés (2 avant une première lecture, 113 après) ; il ne sert que quand chaque élément y a tous ses enfants. Chrome répond `UnknownMethod` au chemin du cache.
+- Cache client par événements (`atspi/cache.zig`) : un élément lu reste connu (nom, états, enfants) jusqu'à un événement dont il est la source, au plus 2 s. Un arbre Chrome de 287 nœuds passe de 9,5 ms à 3 ms de processeur (Debug), et l'attente de `ui_find` sur la page qui réécrit 20 textes à 20 Hz de 9,5 % à 2,4 % d'un cœur (budget 5 %). Chrome envoie ses événements par salves espacées de plus de 100 ms (un calme de 100 ms suffisait à réarmer l'attente à chaque salve) : l'attente double l'écart entre ses recherches tant que les changements continuent, jusqu'à 250 ms, et repart de 100 ms après 250 ms de calme.
+- Application arrêtée par SIGSTOP : `{partial: timeout}` en 203 ms (budget 250) ; après un premier délai dépassé, les étapes suivantes de la même lecture n'attendent que 10 ms.
+- La liste d'une DropDown GTK 4 accepte `SelectChild` et marque la ligne sans changer la valeur de la DropDown : le verdict compare l'étiquette affichée par la DropDown et celle de la ligne, et rend « contredit ».
+- GTK 4 : `ScrollTo` est refusé et les lignes d'une `ListBox` n'ont pas `listitem.scroll-to` ; le défilement écrit la valeur de la barre de défilement du conteneur (`scroll`, `scroll_into_view` par le conteneur).
+- Le champ mot de passe GTK 4 a les actions `activate` et `peek` ; `invoke` prend `activate`, et l'icône « Show Text » du champ répond le refus de Peek.
+- Revue d'EP-023 : GTK 4 met à jour les rectangles de ses éléments à la trame suivante. Sous charge (moyenne de charge 13), une ligne lue juste après le dernier incrément d'un défilement paraissait encore hors vue, et `scroll_into_view` concluait « au bout de sa course » (1 passe sur 2) : l'élément est relu après l'attente finale.
+- Revue d'EP-023 : une lecture coupée par ses bornes (6 000 éléments, 64 niveaux) est marquée tronquée, et la recherche des champs mot de passe d'un tel arbre échoue : un champ au-delà n'aurait pas été masqué. Le texte d'un élément situé sous un champ mot de passe n'est jamais demandé, et seuls le focus, l'écriture et le défilement atteignent un tel élément : toute autre action répond le refus de Peek.

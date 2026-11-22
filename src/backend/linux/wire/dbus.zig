@@ -1120,6 +1120,14 @@ pub const Connection = struct {
         return v[0].as(T);
     }
 
+    /// Writes property `p` through org.freedesktop.DBus.Properties.Set.
+    pub fn setProperty(c: *Connection, arena: Allocator, dest: []const u8, path: []const u8, comptime p: Property, value: anytype, timeout_ms: u32) Error!void {
+        comptime if (!p.writable) @compileError(p.name ++ " is read-only");
+        comptime if (!std.mem.eql(u8, sigOf(@TypeOf(value)), p.signature)) @compileError(p.name ++ " is `" ++ p.signature ++ "`");
+        const v = try Variant.of(arena, value);
+        _ = try c.callTyped(arena, dest, path, props.Set, .{ @as([]const u8, p.interface), @as([]const u8, p.name), v }, struct {}, timeout_ms);
+    }
+
     fn waitReply(c: *Connection, arena: Allocator, serial: u32, deadline: ?u64) Error!Message {
         while (true) {
             const m = try c.receiveOne(arena, deadline);
@@ -1273,6 +1281,106 @@ pub const Connection = struct {
             else => return e,
         };
         return r[0];
+    }
+};
+
+/// Calls sent together and answered in any order (US-086): every call of
+/// one level of an accessibility tree is in flight at once, under one
+/// deadline. The calls of a batch take consecutive serials and leave in
+/// one write; a reply that comes after the deadline answers nothing any
+/// more and is dropped, as for `call`. A batch is used from one thread,
+/// with no other call between `add` and `wait`.
+pub const Batch = struct {
+    c: *Connection,
+    arena: Allocator,
+    first: u32 = 0,
+    buf: std.ArrayList(u8) = .empty,
+    replies: std.ArrayList(Reply) = .empty,
+
+    pub const Reply = union(enum) {
+        /// No reply before the deadline.
+        pending,
+        ok: Message,
+        /// An error reply, by its name.
+        remote: []const u8,
+    };
+
+    pub fn init(c: *Connection, arena: Allocator) Batch {
+        return .{ .c = c, .arena = arena };
+    }
+
+    /// Queues a call; its index in `replies`.
+    pub fn add(b: *Batch, dest: []const u8, path: []const u8, comptime m: Method, args: anytype) Allocator.Error!usize {
+        var fds: std.ArrayList(i32) = .empty;
+        const serial = b.c.nextSerial();
+        if (b.replies.items.len == 0) b.first = serial;
+        // Serials of one batch are consecutive: nothing else sends between.
+        std.debug.assert(serial == b.first +% @as(u32, @intCast(b.replies.items.len)));
+        const bytes = try buildCall(b.arena, serial, 0, dest, path, m, args, &fds);
+        std.debug.assert(fds.items.len == 0);
+        try b.buf.appendSlice(b.arena, bytes);
+        try b.replies.append(b.arena, .pending);
+        return b.replies.items.len - 1;
+    }
+
+    /// Queues the read of property `p`.
+    pub fn addGet(b: *Batch, dest: []const u8, path: []const u8, comptime p: Property) Allocator.Error!usize {
+        return b.add(dest, path, props.Get, .{ @as([]const u8, p.interface), @as([]const u8, p.name) });
+    }
+
+    /// Sends the queued calls and reads replies until each has one or the
+    /// deadline passes; whether every call was answered.
+    pub fn wait(b: *Batch, timeout_ms: u32) Error!bool {
+        const n = b.replies.items.len;
+        if (n == 0) return true;
+        try b.c.send(b.buf.items, &.{});
+        b.buf.clearRetainingCapacity();
+        const deadline = sock.deadlineIn(timeout_ms);
+        var left = n;
+        while (left > 0) {
+            const m = b.c.receiveOne(b.arena, deadline) catch |e| switch (e) {
+                error.Timeout => return false,
+                else => return e,
+            };
+            const is_reply = m.header.kind == .method_return or m.header.kind == .@"error";
+            const index: ?usize = if (is_reply and m.header.reply_serial != null) blk: {
+                const d = m.header.reply_serial.? -% b.first;
+                break :blk if (d < n) d else null;
+            } else null;
+            const i = index orelse {
+                try b.c.keep(m);
+                continue;
+            };
+            if (b.replies.items[i] != .pending) continue;
+            b.replies.items[i] = if (m.header.kind == .@"error") .{ .remote = m.header.error_name orelse "" } else .{ .ok = m };
+            left -= 1;
+        }
+        return true;
+    }
+
+    /// Reply `i` read as the fields of `Out`; null for an error, a reply
+    /// that did not come, or one of another signature.
+    pub fn get(b: *const Batch, i: usize, comptime Out: type) ?Out {
+        return switch (b.replies.items[i]) {
+            .ok => |m| m.read(Out) catch null,
+            else => null,
+        };
+    }
+
+    /// Property reply `i` read as `T`.
+    pub fn getProp(b: *const Batch, i: usize, comptime T: type) ?T {
+        const v = b.get(i, struct { Variant }) orelse return null;
+        return v[0].as(T) catch null;
+    }
+
+    pub fn answered(b: *const Batch, i: usize) bool {
+        return b.replies.items[i] != .pending;
+    }
+
+    /// Clears the batch for the next round, keeping its buffers.
+    pub fn reset(b: *Batch) void {
+        b.buf.clearRetainingCapacity();
+        b.replies.clearRetainingCapacity();
     }
 };
 

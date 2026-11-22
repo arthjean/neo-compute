@@ -115,6 +115,9 @@ pub const Element = struct {
     /// Depth below the window element (0).
     depth: u16,
     role: Role,
+    /// The platform's own name of a role the core has none for (`unknown`),
+    /// shown in its place: an AT-SPI role keeps its name (US-086).
+    role_name: ?[]const u8 = null,
     name: []const u8 = "",
     value: ?[]const u8 = null,
     password: bool = false,
@@ -499,8 +502,9 @@ pub fn prune(arena: std.mem.Allocator, elements: []const Element, viewport: Rect
         if (k and i != 0 and !act and below[i] == 1 and !(limits.text and e.name.len > elements[rep[i]].name.len)) k = false;
         if (k and i != 0 and !act and below[i] == 0 and std.mem.eql(u8, e.name, elements[parent[i]].name)) k = false;
         // A wrapper around one actionable element of the same name (web
-        // status bars: group "LF" > button "LF"): the element stays.
-        if (k and i != 0 and below[i] == 1 and has_name and actionable(elements[rep[i]]) and std.mem.eql(u8, e.name, elements[rep[i]].name)) k = false;
+        // status bars: group "LF" > button "LF"): the element stays. A
+        // combo box stays too: a GTK 4 DropDown names its button after it.
+        if (k and i != 0 and below[i] == 1 and has_name and e.role != .combobox and actionable(elements[rep[i]]) and std.mem.eql(u8, e.name, elements[rep[i]].name)) k = false;
         keep[i] = k;
         if (i != 0) {
             const contributes = k or below[i] > 0;
@@ -602,7 +606,7 @@ pub fn textLine(e: Element) bool {
 pub fn writeLineMax(w: *std.Io.Writer, indent: u16, id: u32, e: Element, m: Mapping, name_max: usize, page: ?Page) !void {
     try w.splatByteAll(' ', @as(usize, indent) * 2);
     try writeId(w, id);
-    try w.print(" {t} \"", .{e.role});
+    if (e.role_name) |n| try w.print(" {s} \"", .{n}) else try w.print(" {t} \"", .{e.role});
     try writeText(w, e.name, name_max);
     try w.writeByte('"');
     // A link's value is its URL: costly, and the name is enough to act.

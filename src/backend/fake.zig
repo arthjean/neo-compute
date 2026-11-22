@@ -286,6 +286,9 @@ pub const Fake = struct {
     /// An element out of view until its scrollable ancestor reaches `at`
     /// percent.
     ui_reveal: ?struct { key: u64, at: f32 } = null,
+    /// Live reads of that element that still show it out of view once its
+    /// ancestor reached `at`: GTK 4 lays out on its next frame.
+    ui_reveal_lag: u32 = 0,
     /// A container lists its entries only while expanded.
     ui_entries_when_open: bool = false,
     /// A container's entries cannot be read while it is expanded.
@@ -960,7 +963,10 @@ pub const Fake = struct {
         if (r.key != key) return false;
         const host = self.liveElement(self.scrollHostOf(key) orelse return true) orelse return true;
         const v = (host.scroll orelse return true).v orelse return true;
-        return v < r.at;
+        if (v < r.at) return true;
+        if (self.ui_reveal_lag == 0) return false;
+        self.ui_reveal_lag -= 1;
+        return true;
     }
 
     pub fn uiLive(self: *Fake, arena: std.mem.Allocator, window: u64, key: u64, read: uitree.LiveRead) uitree.LiveResult {

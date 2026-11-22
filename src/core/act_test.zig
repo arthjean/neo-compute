@@ -339,6 +339,22 @@ test "scroll_into_view without ScrollItem scrolls the ancestor by increments unt
     try testing.expectEqual(@as(usize, 3), b.ui_op_len);
 }
 
+test "an element a provider lays out late is in view once the container reached its end" {
+    var f: Form = .{};
+    try f.init(&form);
+    defer f.deinit();
+    const b = &f.h.backend;
+    const list = f.id("list \"Articles\"");
+    const far = idIn(text(try f.h.call("ui_find", "{\"query\":\"Article 40\"}")), "Article 40").?;
+    // Shown at the list's end only, and read out of view twice more there.
+    b.ui_reveal = .{ .key = 11, .at = 100 };
+    b.ui_reveal_lag = 2;
+    const res = try f.actOn(far, "\"action\":\"scroll_into_view\"");
+    try testing.expect(!isError(res));
+    const head = try std.fmt.allocPrint(f.h.arena.allocator(), "scroll_into_view {s} : délivré, effet non vérifiable ; par défilement de {s}", .{ far, list });
+    try testing.expect(std.mem.startsWith(u8, text(res), head));
+}
+
 test "a container that reaches its end before the element shows stops the scroll at 50 increments at most" {
     var f: Form = .{};
     try f.init(&form);

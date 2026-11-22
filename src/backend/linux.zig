@@ -28,10 +28,15 @@ const dbus = @import("linux/wire/dbus.zig");
 const gnome = @import("linux/gnome/desktop.zig");
 const shell = @import("linux/gnome/shell.zig");
 const gnome_displays = @import("linux/gnome/displays.zig");
+const atspi = @import("linux/atspi/access.zig");
 
 pub const Linux = struct {
     /// Instructions and added tool descriptions of the Linux server (D7).
     pub const texts = @import("texts_linux");
+
+    /// Settling and `ui_find`'s wait read the AT-SPI change counter of the
+    /// target in every mode, never the screen (US-088).
+    pub const settles_on_events = true;
 
     /// The first method not implemented yet that the running tool called,
     /// cleared by the dispatcher before each tool.
@@ -58,6 +63,17 @@ pub const Linux = struct {
     /// Scratch of the methods the core calls without an arena, reset at
     /// each: it keeps its capacity, so steady state allocates nothing.
     call_arena: std.heap.ArenaAllocator,
+    /// The session's environment, for the accessibility bus.
+    session: ?*const std.process.Environ.Map = null,
+    /// AT-SPI (EP-023), connected at the first accessibility call.
+    access: ?*atspi.Access = null,
+    access_tried: bool = false,
+    access_why: []const u8 = atspi.absent_text,
+    /// The last password scan (US-089).
+    secrets: []const display.Rect = &.{},
+    scan: display.SecretScan = .failed,
+    /// Scratch of the password scan, kept until the next scan.
+    scan_arena: std.heap.ArenaAllocator,
 
     pub const Options = struct {
         /// The library dlopen loads for keyboard layouts.
@@ -77,7 +93,7 @@ pub const Linux = struct {
     }
 
     pub fn initWith(gpa: std.mem.Allocator, io: std.Io, options: Options) Linux {
-        var self: Linux = .{ .windows = .init(gpa), .io = io, .gpa = gpa, .detect_arena = .init(gpa), .call_arena = .init(gpa) };
+        var self: Linux = .{ .windows = .init(gpa), .io = io, .gpa = gpa, .detect_arena = .init(gpa), .call_arena = .init(gpa), .scan_arena = .init(gpa), .session = options.session };
         self.xkb = xkb.Lib.load(options.xkb_library);
         self.caps.keyboard = self.xkb != null;
         if (options.session) |map| self.detectSession(map);
@@ -145,6 +161,8 @@ pub const Linux = struct {
     pub fn deinit(self: *Linux) void {
         if (self.xkb) |lib| _ = std.c.dlclose(lib.handle);
         if (self.gnome) |*g| g.deinit();
+        if (self.access) |a| a.close();
+        self.scan_arena.deinit();
         self.windows.deinit();
         self.detect_arena.deinit();
         self.call_arena.deinit();
@@ -349,19 +367,43 @@ pub const Linux = struct {
         return .failed;
     }
 
+    /// The password fields of `window`, else of the focused window
+    /// (US-089): every role-40 element of its tree, by its screen
+    /// rectangle. A tree read in part, or a field whose rectangle cannot be
+    /// computed, fails the scan, and any image of the window is refused
+    /// (FR-42).
     pub fn beginSecretScan(self: *Linux, window: ?u64) void {
-        _ = window;
-        self.gap("beginSecretScan");
+        _ = self.scan_arena.reset(.retain_capacity);
+        self.secrets = &.{};
+        self.scan = .failed;
+        const a = self.scan_arena.allocator();
+        const ax = self.accessOf() orelse return;
+        const target = if (window) |h| self.winOf(a, h) else self.focusedWin(a);
+        const w = target orelse {
+            // Nothing in front: no field to mask.
+            if (window == null and !self.gapped()) self.scan = .ok;
+            return;
+        };
+        const link = switch (ax.link(a, w.win)) {
+            .ok => |l| l.ref,
+            .none => {
+                // A window without a tree shows no field AT-SPI knows of.
+                self.scan = .ok;
+                return;
+            },
+            else => return,
+        };
+        const tree = ax.read(a, link, w.win.pid, w.win.frame, self.space(), .{ .window = w.win, .values = false }) catch return;
+        self.secrets = tree.secrets;
+        self.scan = if (tree.partial or tree.truncated or tree.secret_unknown > 0) .failed else .ok;
     }
 
     pub fn secretScan(self: *Linux) display.SecretScan {
-        self.gap("secretScan");
-        return .failed;
+        return self.scan;
     }
 
     pub fn secretRects(self: *Linux) []const display.Rect {
-        self.gap("secretRects");
-        return &.{};
+        return self.secrets;
     }
 
     // ---------------------------------------------------------------- windows
@@ -500,15 +542,20 @@ pub const Linux = struct {
         return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(ids.items));
     }
 
+    /// The change counter of the window's application (US-088): the
+    /// AT-SPI events it sent since the server registered for them.
     pub fn windowEvents(self: *Linux, window: u64) ?u64 {
-        _ = window;
-        self.gap("windowEvents");
-        return null;
+        const ax = self.accessOf() orelse return null;
+        if (ax.linkedCounter(window)) |n| return n;
+        const a = self.scratch();
+        const w = self.winOf(a, window) orelse return null;
+        return ax.counter(a, w.win);
     }
 
+    /// AT-SPI events reach every listener of the bus: nothing to learn
+    /// per window (Windows learns which windows need UI Automation's).
     pub fn treeObserved(self: *Linux, window: u64, changed: ?bool) void {
-        _ = .{ window, changed };
-        self.gap("treeObserved");
+        _ = .{ self, window, changed };
     }
 
     /// Main.activateWindow: active on return, without an activation token
@@ -630,52 +677,178 @@ pub const Linux = struct {
 
     // ---------------------------------------------------------------- accessibility
 
-    pub fn uiRoots(self: *Linux, arena: std.mem.Allocator, window: ?u64) []const uitree.RootWindow {
-        _ = .{ arena, window };
-        self.gap("uiRoots");
-        return &.{};
+    /// The accessibility bus, connected once (US-086, US-088). Without it
+    /// the accessibility methods answer its absence (`access_why`) through
+    /// their own results, never as a refusal of the whole tool: an action
+    /// that settles or observes afterwards has run, and its result says so.
+    fn accessOf(self: *Linux) ?*atspi.Access {
+        if (self.access) |a| return a;
+        if (!self.access_tried) {
+            self.access_tried = true;
+            if (self.session) |env| self.access = atspi.Access.open(self.gpa, env, &self.access_why);
+        }
+        return self.access;
     }
 
-    pub fn uiSnapshot(self: *Linux, arena: std.mem.Allocator, window: ?u64, request: uitree.Request) uitree.SnapshotResult {
-        _ = .{ arena, window, request };
-        self.gap("uiSnapshot");
-        return .{ .err = "unavailable" };
+    /// Logical stage rectangles to physical pixels, through the layout of
+    /// the GNOME displays.
+    fn space(self: *Linux) atspi.Space {
+        const g = if (self.gnome) |*g| g else return .{};
+        return .{ .ctx = g, .convert = toPhysical };
     }
 
-    pub fn uiSubtree(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, request: uitree.Request) uitree.SubtreeResult {
-        _ = .{ arena, window, key, request };
-        self.gap("uiSubtree");
-        return .{ .failed = "unavailable" };
+    fn toPhysical(ctx: ?*const anyopaque, r: display.Rect) display.Rect {
+        const g: *gnome.Desktop = @ptrCast(@alignCast(@constCast(ctx.?)));
+        return g.physical(.{ .x = r.x, .y = r.y, .w = r.w, .h = r.h });
     }
 
-    pub fn uiElement(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64) uitree.ElementResult {
-        _ = .{ arena, window, key };
-        self.gap("uiElement");
-        return .{ .failed = "unavailable" };
+    const Target = struct { win: atspi.Win, seen: Seen };
+
+    fn targetOf(s: Seen) Target {
+        return .{ .seen = s, .win = .{
+            .handle = s.handle,
+            .pid = s.w.pid,
+            .title = s.w.title,
+            .frame = .{ .x = s.w.frame.x, .y = s.w.frame.y, .w = s.w.frame.w, .h = s.w.frame.h },
+            .a11y_name = s.w.a11y_name,
+            .a11y_path = s.w.a11y_path,
+        } };
     }
 
-    pub fn uiLive(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, read: uitree.LiveRead) uitree.LiveResult {
-        _ = .{ arena, window, key, read };
-        self.gap("uiLive");
-        return .{ .failed = "unavailable" };
+    fn winOf(self: *Linux, arena: std.mem.Allocator, handle: u64) ?Target {
+        if (!self.known(handle)) return null;
+        return targetOf(self.findWindow(arena, handle, .window_list) orelse return null);
     }
 
-    pub fn uiOp(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, op: uitree.Op) uitree.OpResult {
-        _ = .{ arena, window, key, op };
-        self.gap("uiOp");
-        return .{ .failed = "unavailable" };
-    }
-
-    pub fn uiScrollHost(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64) ?u64 {
-        _ = .{ arena, window, key };
-        self.gap("uiScrollHost");
+    fn focusedWin(self: *Linux, arena: std.mem.Allocator) ?Target {
+        const seen = self.readWindows(arena, .window_list) orelse return null;
+        for (seen) |s| if (s.w.focused) return targetOf(s);
         return null;
     }
 
+    const no_window = "Aucune fenêtre active : passe window avec un handle de window_list.";
+
+    /// The tree of one window, its root linked by Mutter or by its title
+    /// (US-086).
+    fn readRoot(self: *Linux, ax: *atspi.Access, arena: std.mem.Allocator, t: Target) union(enum) { ok: atspi.Access.Tree, err: []const u8 } {
+        const root = switch (ax.link(arena, t.win)) {
+            .ok => |l| l.ref,
+            .none => return .{ .err = std.fmt.allocPrint(arena, "Aucun arbre d'accessibilité pour « {s} » (pid {d}) : l'application ne publie pas son interface sur AT-SPI.", .{ t.win.title, t.win.pid }) catch "oom" },
+            .ambiguous => |m| return .{ .err = m },
+            .failed => |m| return .{ .err = m },
+        };
+        const tree = ax.read(arena, root, t.win.pid, t.win.frame, self.space(), .{ .window = t.win }) catch |e| return .{ .err = dbus.describe(e) };
+        return .{ .ok = tree };
+    }
+
+    /// How `handle` is linked to its AT-SPI root (A33, selftest `ui`).
+    pub fn linkedBy(self: *Linux, handle: u64) ?atspi.LinkedBy {
+        const ax = self.accessOf() orelse return null;
+        const a = self.call_arena.allocator();
+        const t = self.winOf(a, handle) orelse return null;
+        return switch (ax.link(a, t.win)) {
+            .ok => |l| l.by,
+            else => null,
+        };
+    }
+
+    /// The dialogs of the target window's process that it owns (US-023).
+    pub fn uiRoots(self: *Linux, arena: std.mem.Allocator, window: ?u64) []const uitree.RootWindow {
+        const seen = self.readWindows(arena, .window_list) orelse return &.{};
+        var target: ?Seen = null;
+        for (seen) |s| if (if (window) |h| s.handle == h else s.w.focused) {
+            target = s;
+        };
+        const t = target orelse return &.{};
+        var out: std.ArrayList(uitree.RootWindow) = .empty;
+        for (seen) |s| {
+            if (s.handle == t.handle or s.w.pid != t.w.pid or s.w.transient_for != t.w.id) continue;
+            if (!gnome.shown(s.w) or !shell.listed(s.w)) continue;
+            out.append(arena, .{ .handle = s.handle, .pid = s.w.pid }) catch return out.items;
+        }
+        return out.items;
+    }
+
+    pub fn uiSnapshot(self: *Linux, arena: std.mem.Allocator, window: ?u64, request: uitree.Request) uitree.SnapshotResult {
+        const ax = self.accessOf() orelse return .{ .err = self.access_why };
+        const t = (if (window) |h| self.winOf(arena, h) else self.focusedWin(arena)) orelse
+            return .{ .err = if (self.refused) |m| m else if (window != null) core.screen.window_closed else no_window };
+        var elements: std.ArrayList(uitree.Element) = .empty;
+        var roots: std.ArrayList(uitree.Root) = .empty;
+        var partial = false;
+        const first = switch (self.readRoot(ax, arena, t)) {
+            .ok => |tree| tree,
+            .err => |m| return .{ .err = m },
+        };
+        elements.appendSlice(arena, first.elements) catch return .{ .err = "oom" };
+        partial = first.partial;
+        if (request.extra_roots.len > 0) {
+            roots.append(arena, .{ .start = 0, .handle = t.win.handle }) catch return .{ .err = "oom" };
+            for (request.extra_roots) |r| {
+                const et = self.winOf(arena, r.handle) orelse continue;
+                const tree = switch (self.readRoot(ax, arena, et)) {
+                    .ok => |tree| tree,
+                    .err => continue,
+                };
+                if (tree.elements.len == 0) continue;
+                roots.append(arena, .{ .start = @intCast(elements.items.len), .handle = r.handle, .modal = et.seen.w.kind == shell.WindowType.modal_dialog }) catch return .{ .err = "oom" };
+                elements.appendSlice(arena, tree.elements) catch return .{ .err = "oom" };
+                partial = partial or tree.partial;
+            }
+            if (roots.items.len == 1) roots.clearRetainingCapacity();
+        }
+        var web: uitree.WebText = .not_requested;
+        if (request.text) {
+            web = .no_document;
+            for (elements.items) |e| if (e.role == .document) {
+                web = .read;
+                break;
+            };
+        }
+        return .{ .ok = .{ .window = t.win.handle, .elements = elements.items, .roots = roots.items, .partial = partial, .web_text = web } };
+    }
+
+    pub fn uiSubtree(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, request: uitree.Request) uitree.SubtreeResult {
+        _ = request;
+        const ax = self.accessOf() orelse return .{ .failed = self.access_why };
+        const t = self.winOf(arena, window) orelse return .gone;
+        const f = ax.find(arena, key) orelse return .gone;
+        const tree = ax.read(arena, f.ref, f.info.pid, t.win.frame, self.space(), .{}) catch |e| return .{ .failed = dbus.describe(e) };
+        if (tree.elements.len == 0) return .gone;
+        return .{ .ok = .{ .window = window, .elements = tree.elements, .partial = tree.partial } };
+    }
+
+    pub fn uiElement(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64) uitree.ElementResult {
+        const ax = self.accessOf() orelse return .{ .failed = self.access_why };
+        const t = self.winOf(arena, window) orelse return .gone;
+        const f = ax.find(arena, key) orelse return .gone;
+        const tree = ax.read(arena, f.ref, f.info.pid, t.win.frame, self.space(), .{ .depth = 0 }) catch |e| return .{ .failed = dbus.describe(e) };
+        if (tree.elements.len == 0) return .gone;
+        return .{ .ok = tree.elements[0] };
+    }
+
+    pub fn uiLive(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, read: uitree.LiveRead) uitree.LiveResult {
+        const ax = self.accessOf() orelse return .{ .failed = self.access_why };
+        const t = self.winOf(arena, window) orelse return .gone;
+        return ax.live(arena, key, t.win.frame, self.space(), read);
+    }
+
+    pub fn uiOp(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, op: uitree.Op) uitree.OpResult {
+        const ax = self.accessOf() orelse return .{ .failed = self.access_why };
+        if (self.winOf(arena, window) == null) return .gone;
+        return ax.act(arena, key, op);
+    }
+
+    pub fn uiScrollHost(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64) ?u64 {
+        _ = .{ arena, window };
+        const ax = self.accessOf() orelse return null;
+        return ax.scrollHost(key);
+    }
+
     pub fn uiEntries(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64) uitree.EntriesResult {
-        _ = .{ arena, window, key };
-        self.gap("uiEntries");
-        return .{ .failed = "unavailable" };
+        const ax = self.accessOf() orelse return .{ .failed = self.access_why };
+        const t = self.winOf(arena, window) orelse return .gone;
+        return ax.entries(arena, key, t.win.frame, self.space());
     }
 
     // ---------------------------------------------------------------- applications
@@ -772,6 +945,11 @@ test {
     _ = @import("linux/gnome/input_probe.zig");
     if (@import("build_options").test_hooks) _ = @import("linux/gnome/uinput.zig");
     _ = @import("linux/gnome/instrument.zig");
+    _ = @import("linux/atspi/roles.zig");
+    _ = @import("linux/atspi/refs.zig");
+    _ = @import("linux/atspi/events.zig");
+    _ = @import("linux/atspi/cache.zig");
+    _ = atspi;
 }
 
 test "without libxkbcommon, type and key answer its absence through the dispatcher and send nothing" {

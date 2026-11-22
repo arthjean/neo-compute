@@ -41,10 +41,10 @@
     {
       "id": "EP-023",
       "title": "Accessibilité AT-SPI",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 4,
-      "stories_done": 0
+      "stories_done": 4
     },
     {
       "id": "EP-024",
@@ -409,59 +409,59 @@
       "id": "US-086",
       "title": "Lecture de l'arbre AT-SPI",
       "epic": "EP-023",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "L",
       "blocked_by": [
         "US-076",
         "US-084"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-22",
+      "reviewed_at": "2026-11-22"
     },
     {
       "id": "US-087",
       "title": "Actions AT-SPI et verdicts",
       "epic": "EP-023",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "L",
       "blocked_by": [
         "US-086"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-22",
+      "reviewed_at": "2026-11-22"
     },
     {
       "id": "US-088",
       "title": "Événements, compteur de changements et réactivité",
       "epic": "EP-023",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
         "US-086"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-22",
+      "reviewed_at": "2026-11-22"
     },
     {
       "id": "US-089",
       "title": "Mots de passe et coordonnées des éléments",
       "epic": "EP-023",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
         "US-085",
         "US-086"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-22",
+      "reviewed_at": "2026-11-22"
     },
     {
       "id": "US-090",

@@ -26,6 +26,7 @@ const ei = @import("wire/ei.zig");
 const xkb = @import("wire/xkb.zig");
 const sock = @import("wire/sock.zig");
 const capabilities = @import("capabilities.zig");
+const atspi_selftest = @import("atspi/selftest_atspi.zig");
 const gnome = @import("gnome/selftest_gnome.zig");
 const Linux = @import("../linux.zig").Linux;
 const Allocator = std.mem.Allocator;
@@ -112,6 +113,9 @@ fn gnomeControls(r: *Report, gpa: Allocator, io: std.Io, env: *const Environ.Map
     gnome.windowsControls(r, gpa, io, env);
     if (real_session) r.skip("displays", "real session: the display scale is yours", .{}) else gnome.displaysControl(r, gpa, io, env);
     gnome.inputControl(r, gpa, io, env);
+    if (real_session) {
+        for ([_][]const u8{ "ui", "ui-find", "ui-act", "ui-find-wait", "password-mask", "ui-hung", "ui-find-cpu", "ui-coords" }) |name| r.skip(name, "real session: the fixtures stay in test sessions", .{});
+    } else atspi_selftest.controls(r, gpa, io, env);
 }
 
 // ---------------------------------------------------------------- dbus
@@ -278,13 +282,13 @@ fn eiKwin(r: *Report, gpa: Allocator, env: *const Environ.Map) void {
 }
 
 /// The fixture's NC_FIXTURE_LOG, read line by line as it grows.
-const FixtureLog = struct {
+pub const FixtureLog = struct {
     path: []const u8,
     seen: usize = 0,
 
     /// The next JSON event satisfying `pred` written after the last one
     /// returned, or null at the deadline.
-    fn wait(l: *FixtureLog, a: Allocator, io: std.Io, deadline_ms: u32, ctx: anytype, comptime pred: fn (@TypeOf(ctx), std.json.ObjectMap) bool) ?std.json.ObjectMap {
+    pub fn wait(l: *FixtureLog, a: Allocator, io: std.Io, deadline_ms: u32, ctx: anytype, comptime pred: fn (@TypeOf(ctx), std.json.ObjectMap) bool) ?std.json.ObjectMap {
         const deadline = sock.deadlineIn(deadline_ms).?;
         while (sock.nowNs() < deadline) {
             const text = std.Io.Dir.cwd().readFileAlloc(io, l.path, a, .limited(16 << 20)) catch "";
@@ -302,7 +306,7 @@ const FixtureLog = struct {
     }
 
     /// The last `n` lines, for a failure.
-    fn tail(l: *FixtureLog, a: Allocator, io: std.Io, w: *std.Io.Writer, n: usize) void {
+    pub fn tail(l: *FixtureLog, a: Allocator, io: std.Io, w: *std.Io.Writer, n: usize) void {
         const text = std.Io.Dir.cwd().readFileAlloc(io, l.path, a, .limited(16 << 20)) catch return;
         var lines = std.mem.splitBackwardsScalar(u8, std.mem.trimEnd(u8, text, "\n"), '\n');
         var picked: [16][]const u8 = undefined;
@@ -315,7 +319,7 @@ const FixtureLog = struct {
     }
 };
 
-fn num(v: ?std.json.Value) f64 {
+pub fn num(v: ?std.json.Value) f64 {
     const x = v orelse return std.math.nan(f64);
     return switch (x) {
         .float => |f| f,
@@ -324,7 +328,7 @@ fn num(v: ?std.json.Value) f64 {
     };
 }
 
-fn isEvent(o: std.json.ObjectMap, name: []const u8) bool {
+pub fn isEvent(o: std.json.ObjectMap, name: []const u8) bool {
     const e = o.get("event") orelse return false;
     return e == .string and std.mem.eql(u8, e.string, name);
 }

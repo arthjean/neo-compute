@@ -37,21 +37,21 @@ const Linux = @import("../../linux.zig").Linux;
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
 
-const Server = core.mcp.Server(Linux, core.tools.all);
+pub const Server = core.mcp.Server(Linux, core.tools.all);
 
-fn percentile(sorted: []const u64, p: usize) u64 {
+pub fn percentile(sorted: []const u64, p: usize) u64 {
     return sorted[@min(sorted.len - 1, (sorted.len * p + 99) / 100 - 1)];
 }
 
-fn ms(ns: u64) f64 {
+pub fn ms(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / std.time.ns_per_ms;
 }
 
 /// One tools/call through the dispatcher: its text and whether it is an
 /// error.
-const Answer = struct { text: []const u8, is_error: bool };
+pub const Answer = struct { text: []const u8, is_error: bool };
 
-fn call(server: *Server, a: Allocator, tool: []const u8, args: []const u8) Answer {
+pub fn call(server: *Server, a: Allocator, tool: []const u8, args: []const u8) Answer {
     var out: std.Io.Writer.Allocating = .init(a);
     const line = std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{s}\",\"arguments\":{s}}}}}", .{ tool, args }) catch return .{ .text = "oom", .is_error = true };
     server.handleMessage(line, &out.writer) catch return .{ .text = "dispatch failed", .is_error = true };
@@ -266,7 +266,7 @@ fn pythonNamed(a: Allocator, io: std.Io, map: *const Environ.Map, name: []const 
 }
 
 /// The handle of the window titled `title`, waiting up to 20 s.
-fn handleOf(backend: *Linux, a: Allocator, io: std.Io, title: []const u8) ?u64 {
+pub fn handleOf(backend: *Linux, a: Allocator, io: std.Io, title: []const u8) ?u64 {
     const deadline = sock.nowNs() + 20 * std.time.ns_per_s;
     while (sock.nowNs() < deadline) {
         backend.clearGap();

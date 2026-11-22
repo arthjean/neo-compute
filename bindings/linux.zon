@@ -32,7 +32,7 @@
             .source = "kwin_properties",
             .file = "src/org.freedesktop.DBus.Properties.xml",
             .interface = "org.freedesktop.DBus.Properties",
-            .members = .{ "Get", "GetAll", "PropertiesChanged" },
+            .members = .{ "Get", "GetAll", "Set", "PropertiesChanged" },
         },
         .{
             .source = "mutter",
@@ -81,6 +81,80 @@
             .file = "org.neocompute.Shell1.Test.xml",
             .interface = "org.neocompute.Shell1.Test",
             .members = .{ "SimulatePhysical", "CountEvents", "EventCounts" },
+        },
+        // AT-SPI (EP-023): the accessibility bus, its registry and the
+        // interfaces of the elements the backend reads and acts on.
+        .{
+            .source = "introspected",
+            .file = "org.a11y.Bus.xml",
+            .interface = "org.a11y.Bus",
+            .members = .{"GetAddress"},
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Registry.xml",
+            .interface = "org.a11y.atspi.Registry",
+            .members = .{"RegisterEvent"},
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Accessible.xml",
+            .interface = "org.a11y.atspi.Accessible",
+            .members = .{ "Name", "Parent", "ChildCount", "GetChildren", "GetRole", "GetState", "GetInterfaces", "GetApplication", "GetIndexInParent" },
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Application.xml",
+            .interface = "org.a11y.atspi.Application",
+            .members = .{"ToolkitName"},
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Cache.xml",
+            .interface = "org.a11y.atspi.Cache",
+            .members = .{"GetItems"},
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Component.xml",
+            .interface = "org.a11y.atspi.Component",
+            .members = .{ "GetExtents", "GrabFocus", "ScrollTo" },
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Action.xml",
+            .interface = "org.a11y.atspi.Action",
+            .members = .{ "NActions", "GetName", "DoAction" },
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/EditableText.xml",
+            .interface = "org.a11y.atspi.EditableText",
+            .members = .{"SetTextContents"},
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Text.xml",
+            .interface = "org.a11y.atspi.Text",
+            .members = .{ "CharacterCount", "GetText" },
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Value.xml",
+            .interface = "org.a11y.atspi.Value",
+            .members = .{ "MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue" },
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Selection.xml",
+            .interface = "org.a11y.atspi.Selection",
+            .members = .{ "SelectChild", "IsChildSelected", "NSelectedChildren" },
+        },
+        .{
+            .source = "at_spi2_core",
+            .file = "xml/Event.xml",
+            .interface = "org.a11y.atspi.Event.Object",
+            .members = .{ "ChildrenChanged", "StateChanged", "TextChanged", "PropertyChange" },
         },
         .{
             .source = "kwin_main",

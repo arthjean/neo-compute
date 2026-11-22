@@ -1,0 +1,14 @@
+<!-- Introspection of org.a11y.Bus /org/a11y/bus, recorded from at-spi-bus-launcher 2.62.1 (`zig build session -- gnome`):
+     gdbus introspect --session --dest org.a11y.Bus --object-path /org/a11y/bus --xml
+     at-spi2-core declares this interface inline in bus/at-spi-bus-launcher.c and ships no XML of it.
+     Only org.a11y.Bus is kept: the server never writes org.a11y.Status (FR-54, D13). -->
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.a11y.Bus">
+    <method name="GetAddress">
+      <arg type="s" name="address" direction="out">
+      </arg>
+    </method>
+  </interface>
+</node>

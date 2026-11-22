@@ -50,7 +50,7 @@ Every change keeps these product invariants (PRD FR-07 to FR-18):
 | `zig build test -Dtest-filter=<name>` | Core tests on the fake backend, the Linux and Windows texts and their compile-time budgets, compile-time budget errors, module boundaries and OS names out of `src/core/` (`tests/imports_test.zig`), generator failure message, process lifecycle; on Windows also generated bindings, struct layouts and the PE import tables, on Linux the Linux backend's tests (the D-Bus, Wayland and EI byte tests among them), the ELF dynamic section, protogen's failure cases and determinism, and the signal, lock and XDG checks, and the launcher's tests (`tools/linux-session/session_test.zig`), which start headless `gnome` and `sway` sessions, the fixtures and Chrome in them, and create then remove `/tmp/dbus-nc-witness-test` to prove the witness; a family that is not installed is skipped. Omit the filter for the full gate |
 | `zig build cross` | The server of the other OS compiles: from Linux `neo-compute.exe`, `probe.exe` and `probe_c.exe` for x86_64-windows-gnu; from Windows the Linux server for x86_64 and aarch64 at glibc 2.28. Installed under `zig-out/cross/` |
 | `zig build session -- <famille> exec -- <commande>` | Linux: runs a command in a headless session isolated from the real one (`gnome`, `kde`, `sway`, `labwc`; `zig build session -- gnome <arguments de neo-compute>` runs the server there), then stops it. `zig-out/bin/linux-session` gives the exact code (`zig build` turns any failure into 1): the command's own, 2 when the session cannot start, 3 when the witness found a difference in the real session, 77 when a binary of the family is missing. `linux-session start <famille>` prints an id and keeps the session, `exec <id> -- <commande>` runs in it on the caller's standard streams, `stop <id>` ends it; `cycles <famille> <n>` runs n sessions in a row |
-| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots) |
+| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2 |
 | `zig build bench -- --check bench/baseline-linux.json` | Linux: `transport` and `diff` against their Linux references. A baseline of another OS (`os` key; none means Windows) is refused before any scenario runs, and a scenario of the baseline that does not run fails the gate |
 | `zig build bench -- --check bench/baseline.json` | ReleaseFast p95 and p50 within 110 % of the baseline and under the absolute budgets in `src/core/bench.zig`. A p95 above 110 % still passes under the limit of its own noise (`fence`: Q3 + 1.5 IQR of the p95 of the five baseline passes, `passes_p95_us`), printed when it applies. The taskbar scenarios (`snapshot`, `ui_tree`) are provider-relative: a UIA stage above its reference passes within 110 % of `probe_c ... full` run around the series (decision 0010). `bg-act` and `bg-settle` run the background mode behind the decoy; `bg-settle` is budgeted on its `settle` stage, which every other scenario only reports; `bg-capture` is `screenshot` of a 2560x1440 test window entirely under a decoy larger than the display (US-061, < 60 ms p95) |
 | `zig build run -- selftest` | Capture, mouse, keyboard, UIA and DPI against a window the test creates. `-- selftest --capture gdi` runs it with every capture through the GDI fallback (US-032) and skips the DXGI-only checks |
@@ -215,6 +215,28 @@ cursor by 6 px once. Run them one at a time.
   searches the bytes of such a server. A test that runs the Linux server
   as a process gives it no session bus (`testEnv` in `tests/process_test.zig`):
   the host's would be detected.
+- AT-SPI (EP-023, `src/backend/linux/atspi/`). `access.zig` owns a
+  connection to the accessibility bus (`org.a11y.Bus.GetAddress`) and
+  `events.zig` a second one whose thread counts each application's events
+  (`windowEvents`) and writes each source's key into a ring. A window links
+  to its root by Mutter's `a11y-dbus-name` and `a11y-object-path` (GTK 4),
+  else by pid and frame title (Chrome). A read takes GTK's
+  `Cache.GetItems` only when every element there has all its children
+  (GTK exports only the objects already asked for), else level by level
+  with each level's calls in flight through `dbus.Batch`; after a first
+  deadline the later rounds wait 10 ms. `cache.zig` keeps each element's
+  name, states and children until an event names it, 2 s at most: rects
+  are always read again. A read cut by `max_nodes` or `max_depth` is
+  `truncated`, and a password scan of it fails. `Linux.settles_on_events` makes the core settle
+  and wait on that counter in every mode, never on the screen. A key is
+  bus name plus path (`refs.zig`); a subtree read again keeps its root's
+  parent, clip and combo box from the table. GTK 4 refuses `ScrollTo` and
+  its list rows lack `listitem.scroll-to`: scrolling writes the scroll
+  bar's value. A GTK 4 checkbox has no action, a Chromium web field no
+  `EditableText`: both answer their own refusal. A pointer into the node
+  list does not survive an append to it (it moved once and gave a garbage
+  depth). The GTK fixture closes its popovers on SIGUSR1: `key` is not
+  available under Linux yet.
 - Tools are declared in `src/core/tools.zig`; schemas, `tools/list` and
   argument validation derive from each `Args` struct at comptime
   (`src/core/registry.zig`). Allocate tool output from `ctx.arena`, never the
