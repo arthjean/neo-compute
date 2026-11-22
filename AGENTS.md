@@ -184,6 +184,37 @@ cursor by 6 px once. Run them one at a time.
   crosses into a widget. `neo-compute selftest` under Linux runs the
   `dbus`, `wayland` and `ei` controls and refuses a session that is not
   the launcher's.
+- GNOME desktop (EP-022, `src/backend/linux/gnome/`). The backend
+  detects its family once at start (`detect.zig`) and writes the
+  capability table on stderr, and atop `selftest`; a tool whose capability
+  is absent answers the table's refusal, not the gap. Windows, stacking,
+  focus, placement and the pointer come from the embedded extension
+  (`gnome/extension/`, `org.neocompute.Shell1`), which answers only the
+  binary named in its `trusted-exe` and only when its owner is
+  `org.gnome.Shell`'s; displays come from Mutter's DisplayConfig
+  (`displays.zig`), the extension's frames are logical and the core's
+  pixels physical. `neo-compute setup [--uninstall]` installs or removes
+  the extension through the dconf service; on the real session it runs, as
+  `input-probe --real-session [--uinput]` (probe A24), only when Arthur
+  runs or explicitly delegates that run, recorded in 0014. The kill switch
+  reads the extension's physical-input sequence (`InputState`), one step
+  per switch of the last input device to one with a device node; no
+  JavaScript runs per input event outside the probe's counting filter
+  (test hooks only). On the native backend no extension hook sees an event
+  Mutter delivers to a Wayland client (measured, 0014 A24): that filter
+  counts only on the bench and over Shell-owned surfaces. GNOME Shell loads
+  an extension at its start only: a command of a test session asks the
+  launcher for a new Shell by creating `$XDG_RUNTIME_DIR/nc/restart-compositor`
+  and waits for `restart-compositor.done`. The Shell owns its bus name
+  before its startup is complete, when it maps and focuses no window: the
+  launcher waits for the `RegisterDisplay` the fake GDM logs in
+  `nc/display-registered`. A window whose client has not shown its first
+  frame is not listed. `window_set` rectangles are screenshot pixels
+  (1920x1080 shows as 1280x720). `-Dtest-hooks=false` leaves out
+  `SimulatePhysical` and the extension's test hooks; `tests/test_hooks_test.zig`
+  searches the bytes of such a server. A test that runs the Linux server
+  as a process gives it no session bus (`testEnv` in `tests/process_test.zig`):
+  the host's would be detected.
 - Tools are declared in `src/core/tools.zig`; schemas, `tools/list` and
   argument validation derive from each `Args` struct at comptime
   (`src/core/registry.zig`). Allocate tool output from `ctx.arena`, never the

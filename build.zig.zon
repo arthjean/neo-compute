@@ -84,6 +84,12 @@
             .hash = "N-V-__8AAGYKAABlJ1buZTVE2lKHAiiWOFsAkq3C9GEjfqwD",
             .lazy = true,
         },
+        // The dconf writer's interface (US-082: `neo-compute setup`).
+        .dconf = .{
+            .url = "https://gitlab.gnome.org/GNOME/dconf/-/archive/0.49.0/dconf-0.49.0.tar.gz?path=service/ca.desrt.dconf.xml",
+            .hash = "N-V-__8AAOQCAAB0nGESr3UXdfL-Rh9YrTugwMRujLp_fzZS",
+            .lazy = true,
+        },
         // The header of the xkbcommon library loaded with dlopen (US-080),
         // translated by translate-c; the library itself is the system's.
         .libxkbcommon = .{

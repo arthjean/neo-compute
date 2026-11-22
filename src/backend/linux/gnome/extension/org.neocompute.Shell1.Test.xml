@@ -1,0 +1,36 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.neocompute.Shell1.Test: simulated physical gestures for the kill
+  switch controls of the test sessions (decision 0014, P12). Only a build
+  with -Dtest-hooks=true embeds this file and testHooks.js; the extension
+  then accepts the call only inside a test session (NC_SESSION set and
+  XDG_RUNTIME_DIR under /run/user/<uid>/nc-) and answers
+  org.freedesktop.DBus.Error.AccessDenied anywhere else.
+-->
+<node>
+  <interface name="org.neocompute.Shell1.Test">
+    <!-- An input classified physical: kind is pointer or key. -->
+    <method name="SimulatePhysical">
+      <arg name="kind" type="s" direction="in"/>
+    </method>
+    <!--
+      The measuring instrument of probe A24: while on, a Clutter event
+      filter counts each event the Shell processes by source device and
+      type. Never on while serving: JavaScript on every input event of the
+      compositor. Any trusted caller, anywhere: it only counts.
+    -->
+    <method name="CountEvents">
+      <arg name="on" type="b" direction="in"/>
+    </method>
+    <!--
+      name, node, type@point, physical, count. type is motion, button, key
+      or scroll, with -derived for an event Clutter made from another;
+      point is where it was seen: filter-any, filter-stage or captured.
+      error@point counts a point that could not listen, its message as name.
+    -->
+    <method name="EventCounts">
+      <arg name="counts" type="a(sssbu)" direction="out"/>
+    </method>
+  </interface>
+</node>

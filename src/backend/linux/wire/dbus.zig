@@ -48,6 +48,8 @@ pub const ObjectPath = struct { path: []const u8 };
 pub const Signature = struct { sig: []const u8 };
 /// A file descriptor. Received, it belongs to the caller once read.
 pub const Fd = struct { fd: i32 };
+/// A byte array `ay` (a `[]const u8` is a string, `s`).
+pub const Bytes = struct { bytes: []const u8 };
 
 pub const Variant = struct {
     sig: []const u8,
@@ -115,11 +117,12 @@ pub fn sigOf(comptime T: type) []const u8 {
         Signature => "g",
         Fd => "h",
         Variant => "v",
+        Bytes => "ay",
         else => switch (@typeInfo(T)) {
             .pointer => |p| blk: {
                 if (p.size != .slice) @compileError("no D-Bus type for " ++ @typeName(T));
                 const E = p.child;
-                if (@hasDecl(E, "is_dict_entry")) break :blk "a{" ++ sigOf(@FieldType(E, "key")) ++ sigOf(@FieldType(E, "value")) ++ "}";
+                if (@typeInfo(E) == .@"struct" and @hasDecl(E, "is_dict_entry")) break :blk "a{" ++ sigOf(@FieldType(E, "key")) ++ sigOf(@FieldType(E, "value")) ++ "}";
                 break :blk "a" ++ sigOf(E);
             },
             .@"struct" => "(" ++ bodySig(T) ++ ")",
@@ -224,6 +227,11 @@ pub const Writer = struct {
                 try w.signature(v.sig);
                 try w.value(v.sig, v.value);
             },
+            Bytes => {
+                const mark = try w.beginArray(1);
+                try w.buf.appendSlice(w.a, v.bytes);
+                w.endArray(mark);
+            },
             else => switch (@typeInfo(T)) {
                 .pointer => {
                     const E = @typeInfo(T).pointer.child;
@@ -302,6 +310,11 @@ pub fn toValue(arena: Allocator, comptime T: type, v: T) Allocator.Error!Value {
             const p = try arena.create(Variant);
             p.* = v;
             break :blk .{ .v = p };
+        },
+        Bytes => blk: {
+            const items = try arena.alloc(Value, v.bytes.len);
+            for (v.bytes, items) |x, *o| o.* = .{ .y = x };
+            break :blk .{ .a = .{ .elem = "y", .items = items } };
         },
         else => switch (@typeInfo(T)) {
             .pointer => |p| blk: {
@@ -486,6 +499,12 @@ pub const Reader = struct {
     pub fn typed(r: *Reader, comptime T: type, fds: []i32) Error!T {
         switch (T) {
             u8, bool, i16, u16, i32, u32, i64, u64, f64, []const u8, ObjectPath, Signature, Variant => return fromValue(T, try r.value(comptime sigOf(T), 0)),
+            Bytes => {
+                const end = try r.arrayLen(1);
+                const bytes = r.data[r.pos..end];
+                r.pos = end;
+                return .{ .bytes = bytes };
+            },
             Fd => {
                 const v = try r.value("h", 0);
                 const fd = fds[v.h];

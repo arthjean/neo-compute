@@ -22,7 +22,12 @@ const proc = @import("linux/common/proc.zig");
 const xdg = @import("linux/common/xdg.zig");
 const instance = @import("linux/common/instance.zig");
 const capabilities = @import("linux/capabilities.zig");
+const detect = @import("linux/detect.zig");
 const xkb = @import("linux/wire/xkb.zig");
+const dbus = @import("linux/wire/dbus.zig");
+const gnome = @import("linux/gnome/desktop.zig");
+const shell = @import("linux/gnome/shell.zig");
+const gnome_displays = @import("linux/gnome/displays.zig");
 
 pub const Linux = struct {
     /// Instructions and added tool descriptions of the Linux server (D7).
@@ -38,30 +43,93 @@ pub const Linux = struct {
     caps: capabilities.Table = .{},
     /// libxkbcommon, loaded at start (P7): without it, no keyboard.
     xkb: ?xkb.Lib = null,
-    /// Window handles of the session, by compositor id (D7). No compositor
-    /// lists windows yet, so every handle is unknown: a window tool answers
-    /// that the window is closed, before any gap.
+    /// Window handles of the session, by compositor id (D7). Without a
+    /// compositor that lists windows every handle is unknown: a window
+    /// tool answers that the window is closed, before any gap.
     windows: handles.Table,
     io: std.Io,
+    gpa: std.mem.Allocator,
+    /// What the session is (US-081), read once at start.
+    detected: detect.Detected = .{},
+    /// The GNOME desktop: its extension and its displays (US-082 to US-085).
+    gnome: ?gnome.Desktop = null,
+    /// Holds what detection read (versions, names).
+    detect_arena: std.heap.ArenaAllocator,
+    /// Scratch of the methods the core calls without an arena, reset at
+    /// each: it keeps its capacity, so steady state allocates nothing.
+    call_arena: std.heap.ArenaAllocator,
 
     pub const Options = struct {
         /// The library dlopen loads for keyboard layouts.
         xkb_library: [:0]const u8 = xkb.library_name,
+        /// The environment of the session; without it nothing is detected
+        /// (the backend's own unit tests).
+        session: ?*const std.process.Environ.Map = null,
     };
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Linux {
         return initWith(gpa, io, .{});
     }
 
+    /// The server's backend: detects the session (US-081).
+    pub fn initSession(gpa: std.mem.Allocator, io: std.Io, map: *const std.process.Environ.Map) Linux {
+        return initWith(gpa, io, .{ .session = map });
+    }
+
     pub fn initWith(gpa: std.mem.Allocator, io: std.Io, options: Options) Linux {
-        var self: Linux = .{ .windows = .init(gpa), .io = io };
+        var self: Linux = .{ .windows = .init(gpa), .io = io, .gpa = gpa, .detect_arena = .init(gpa), .call_arena = .init(gpa) };
         self.xkb = xkb.Lib.load(options.xkb_library);
         self.caps.keyboard = self.xkb != null;
+        if (options.session) |map| self.detectSession(map);
         return self;
     }
 
+    /// Classifies the session and composes the capability table (US-081).
+    fn detectSession(self: *Linux, map: *const std.process.Environ.Map) void {
+        const a = self.detect_arena.allocator();
+        var bus = dbus.Connection.session(self.gpa, map, 1000) catch null;
+        defer if (bus) |*b| b.deinit();
+        self.detected = detect.detect(a, self.gpa, map, if (bus) |*b| b else null);
+        if (self.detected.family == .gnome and !self.detected.x11_only) self.gnome = gnome.Desktop.open(self.gpa, self.io, map);
+        self.compose();
+    }
+
+    fn compose(self: *Linux) void {
+        const status: shell.Status = if (self.gnome) |g| g.status else .absent;
+        self.caps = detect.compose(self.detected, self.xkb != null, .{ .status = status });
+    }
+
+    /// The capability table, on stderr at start and atop the selftest.
+    pub fn writeCapabilities(self: *const Linux, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try self.caps.write(w);
+    }
+
+    /// Processes `force` never ends besides neo-compute and its ancestors
+    /// (US-084): the Shell, Xwayland, the display manager, the polkit
+    /// agents, the portals and the compositors.
+    pub const protected_processes: []const []const u8 = &.{
+        "gnome-shell",            "Xwayland",                            "gdm",                               "gdm-wayland-session",
+        "gdm-x-session",          "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1", "polkit-mate-authentication-agent-1",
+        "lxpolkit",               "xdg-desktop-portal",                  "xdg-desktop-portal-gnome",          "xdg-desktop-portal-gtk",
+        "xdg-desktop-portal-kde", "xdg-desktop-portal-wlr",              "kwin_wayland",                      "plasmashell",
+        "sway",                   "labwc",                               "neo-compute",
+    };
+
     /// `neo-compute selftest` in a test session (EP-021).
     pub const selftest = @import("linux/selftest.zig").run;
+
+    /// P5 (US-081): a selftest injects input, so outside a test session of
+    /// tools/linux-session it needs `--real-session`.
+    pub fn selftestAllowed(map: *const std.process.Environ.Map, real_session: bool) ?[]const u8 {
+        if (real_session or map.get("NC_SESSION") != null) return null;
+        return "selftest injecte des entrées : lance-le par zig build session, ou ajoute --real-session sur ta propre session.";
+    }
+
+    /// `neo-compute setup [--uninstall]` (US-082).
+    pub const setup = @import("linux/gnome/setup.zig").run;
+
+    /// `neo-compute input-probe` (US-083, A24).
+    pub const inputProbe = @import("linux/gnome/input_probe.zig").run;
 
     /// The policy file and the audit folder (US-070): XDG base
     /// directories, the audit folder created with mode 0700.
@@ -76,7 +144,62 @@ pub const Linux = struct {
 
     pub fn deinit(self: *Linux) void {
         if (self.xkb) |lib| _ = std.c.dlclose(lib.handle);
+        if (self.gnome) |*g| g.deinit();
         self.windows.deinit();
+        self.detect_arena.deinit();
+        self.call_arena.deinit();
+    }
+
+    // ---------------------------------------------------------------- refusals
+
+    /// Refuses the running tool for capability `c` (FR-06).
+    fn refuse(self: *Linux, c: capabilities.Cap) void {
+        if (self.refused != null) return;
+        self.refused = self.caps.refusalOf(c) orelse "Linux : capacité indisponible dans cette session. Aucune action exécutée.";
+    }
+
+    /// The GNOME desktop for capability `c`, or null: the refusal is set
+    /// when the session cannot offer it, nothing when another family
+    /// will (its methods are gaps for now).
+    fn desktop(self: *Linux, need: ?capabilities.Cap) ?*gnome.Desktop {
+        if (self.caps.x11_only) {
+            if (self.refused == null) self.refused = capabilities.x11_text;
+            return null;
+        }
+        const c = need orelse return if (self.gnome) |*g| g else null;
+        if (self.gnome) |*g| {
+            if (!self.caps.has(c)) {
+                // The extension may have come (a test session's Shell
+                // restart) or gone since the table was composed.
+                if (g.peer() != null) self.compose();
+                if (!self.caps.has(c)) {
+                    self.refuse(c);
+                    return null;
+                }
+            }
+            return g;
+        }
+        if (self.caps.refusalOf(c) != null) self.refuse(c);
+        return null;
+    }
+
+    /// After a failed GNOME call: the extension's status may have changed,
+    /// and the tool says why it stopped.
+    fn gnomeFailed(self: *Linux, g: *gnome.Desktop, c: capabilities.Cap) void {
+        const f = g.failure orelse return;
+        g.failure = null;
+        switch (f) {
+            .helper => {
+                self.compose();
+                self.refuse(c);
+            },
+            .displays => if (self.refused == null) {
+                self.refused = gnome_displays.unresponsive;
+            },
+            .bus => |e| if (self.refused == null) {
+                self.refused = dbus.describe(e);
+            },
+        }
     }
 
     /// Whether `handle` names an open window of the session.
@@ -130,9 +253,17 @@ pub const Linux = struct {
         return error.InputBlocked;
     }
 
+    /// `global.get_pointer()` converted to physical pixels (US-084), never
+    /// through Orca's bus name (D5).
     pub fn cursorPosition(self: *Linux) [2]i32 {
-        self.gap("cursorPosition");
-        return .{ 0, 0 };
+        const g = self.desktop(.pointer_position) orelse {
+            if (self.refused == null) self.gap("cursorPosition");
+            return .{ 0, 0 };
+        };
+        return g.pointerPhysical() orelse {
+            self.gnomeFailed(g, .pointer_position);
+            return .{ 0, 0 };
+        };
     }
 
     /// Refuses a key or text before any event when no keyboard layout
@@ -165,20 +296,39 @@ pub const Linux = struct {
 
     // ---------------------------------------------------------------- displays and capture
 
+    /// The displays of Mutter's DisplayConfig, primary first, in physical
+    /// pixels (US-085); read again after MonitorsChanged.
     pub fn displays(self: *Linux) []const display.Display {
-        self.gap("displays");
-        return &.{};
+        const g = self.desktop(null) orelse {
+            if (self.refused == null) self.gap("displays");
+            return &.{};
+        };
+        return g.displays() orelse {
+            self.gnomeFailed(g, .screen_capture);
+            return &.{};
+        };
     }
 
+    /// Primary flag, DPI (96 times the scale) and work area (the
+    /// extension's, else the whole display).
     pub fn displayInfo(self: *Linux, index: usize) display.DisplayInfo {
-        _ = index;
-        self.gap("displayInfo");
-        return .{ .primary = false, .dpi = 96, .work = .{ .x = 0, .y = 0, .w = 0, .h = 0 } };
+        const g = self.desktop(null) orelse {
+            if (self.refused == null) self.gap("displayInfo");
+            return .{ .primary = false, .dpi = 96, .work = .{ .x = 0, .y = 0, .w = 0, .h = 0 } };
+        };
+        return g.displayInfo(index);
     }
 
+    /// The display of the focused window.
     pub fn foregroundDisplay(self: *Linux) ?usize {
-        self.gap("foregroundDisplay");
-        return null;
+        const g = self.desktop(null) orelse {
+            if (self.refused == null) self.gap("foregroundDisplay");
+            return null;
+        };
+        const list = g.displays() orelse return null;
+        if (!self.caps.has(.window_list)) return null;
+        const r = self.windowRect(null) orelse return null;
+        return display.displayAt(list, r.x + @divTrunc(r.w, 2), r.y + @divTrunc(r.h, 2));
     }
 
     pub fn capture(self: *Linux, index: usize, arena: std.mem.Allocator) display.CaptureResult {
@@ -216,56 +366,138 @@ pub const Linux = struct {
 
     // ---------------------------------------------------------------- windows
 
+    /// One reading of the GNOME windows, top of the stacking order first,
+    /// with their handles; the handles of windows gone are forgotten.
+    const Seen = struct { w: shell.Window, handle: u64, rect: display.Rect };
+
+    fn readWindows(self: *Linux, arena: std.mem.Allocator, c: capabilities.Cap) ?[]const Seen {
+        const g = self.desktop(c) orelse {
+            if (self.refused == null) self.gap("windows");
+            return null;
+        };
+        const list = g.windows(arena) orelse {
+            self.gnomeFailed(g, c);
+            return null;
+        };
+        gnome.sweep(&self.windows, arena, list);
+        const out = arena.alloc(Seen, list.len) catch return null;
+        var id_buf: [32]u8 = undefined;
+        for (list, out) |w, *o| o.* = .{
+            .w = w,
+            .handle = self.windows.handleOf(gnome.idText(&id_buf, w.id)) catch return null,
+            .rect = g.physical(w.frame),
+        };
+        return out;
+    }
+
+    /// The window a handle names now, or null when it closed.
+    fn findWindow(self: *Linux, arena: std.mem.Allocator, handle: u64, c: capabilities.Cap) ?Seen {
+        const id = gnome.idOf(self.windows.idOf(handle) orelse return null) orelse return null;
+        const seen = self.readWindows(arena, c) orelse return null;
+        for (seen) |s| if (s.w.id == id) return s;
+        return null;
+    }
+
+    /// Scratch for methods the core calls without an arena.
+    fn scratch(self: *Linux) std.mem.Allocator {
+        _ = self.call_arena.reset(.retain_capacity);
+        return self.call_arena.allocator();
+    }
+
+    /// The focused window: the one that receives the keyboard.
     pub fn foregroundWindow(self: *Linux) ?u64 {
-        self.gap("foregroundWindow");
+        const seen = self.readWindows(self.scratch(), .window_list) orelse return null;
+        for (seen) |s| if (s.w.focused) return s.handle;
         return null;
     }
 
     pub fn listWindows(self: *Linux, arena: std.mem.Allocator, include_hidden: bool) error{OutOfMemory}![]const display.WindowInfo {
-        _ = .{ arena, include_hidden };
-        self.gap("listWindows");
-        return &.{};
+        return self.listWindowsLayered(arena, include_hidden, null);
     }
 
+    /// The windows `window_list` shows (US-084) and, with `stack`, the
+    /// stacking order of every visible one, from one ListWindows.
     pub fn listWindowsLayered(self: *Linux, arena: std.mem.Allocator, include_hidden: bool, stack: ?*[]const display.Layer) error{OutOfMemory}![]const display.WindowInfo {
-        _ = .{ arena, include_hidden, stack };
-        self.gap("listWindowsLayered");
-        return &.{};
+        const seen = self.readWindows(arena, .window_list) orelse return &.{};
+        var out: std.ArrayList(display.WindowInfo) = .empty;
+        for (seen) |s| {
+            if (!shell.listed(s.w)) continue;
+            const other = gnome.otherDesktop(s.w);
+            if (other and !include_hidden) continue;
+            try out.append(arena, .{
+                .handle = s.handle,
+                .title = s.w.title,
+                .exe = proc.exeName(arena, self.io, s.w.pid) orelse (if (s.w.wm_class.len > 0) s.w.wm_class else "?"),
+                .pid = s.w.pid,
+                .rect = s.rect,
+                .elevated = false,
+                .minimized = s.w.minimized,
+                .cloaked = false,
+                .other_desktop = other,
+            });
+        }
+        if (stack) |to| to.* = try layersOf(arena, seen);
+        return out.items;
+    }
+
+    fn layersOf(arena: std.mem.Allocator, seen: []const Seen) error{OutOfMemory}![]const display.Layer {
+        var out: std.ArrayList(display.Layer) = .empty;
+        for (seen) |s| {
+            if (!gnome.shown(s.w)) continue;
+            try out.append(arena, .{ .handle = s.handle, .rect = s.rect, .outer = s.rect, .counted = !shell.popup(s.w) });
+        }
+        return out.items;
     }
 
     pub fn windowLayers(self: *Linux, arena: std.mem.Allocator) []const display.Layer {
-        _ = arena;
-        self.gap("windowLayers");
-        return &.{};
+        const seen = self.readWindows(arena, .window_list) orelse return &.{};
+        return layersOf(arena, seen) catch &.{};
     }
 
     pub fn visibleWindows(self: *Linux, arena: std.mem.Allocator) error{OutOfMemory}![]const display.VisibleWindow {
-        _ = arena;
-        self.gap("visibleWindows");
-        return &.{};
+        const seen = self.readWindows(arena, .window_list) orelse return &.{};
+        var out: std.ArrayList(display.VisibleWindow) = .empty;
+        for (seen) |s| if (gnome.shown(s.w)) try out.append(arena, .{ .handle = s.handle, .pid = s.w.pid, .rect = s.rect, .solid = true });
+        return out.items;
     }
 
+    /// The frame of `window`, else of the focused window.
     pub fn windowRect(self: *Linux, window: ?u64) ?display.Rect {
-        if (window) |h| if (!self.known(h)) return null;
-        self.gap("windowRect");
+        const a = self.scratch();
+        if (window) |h| {
+            if (!self.known(h)) return null;
+            return (self.findWindow(a, h, .window_list) orelse return null).rect;
+        }
+        const seen = self.readWindows(a, .window_list) orelse return null;
+        for (seen) |s| if (s.w.focused) return s.rect;
         return null;
     }
 
+    /// The top visible window under physical `point`, else the focused one.
     pub fn windowAt(self: *Linux, point: ?[2]i32) ?display.WindowRef {
-        _ = point;
-        self.gap("windowAt");
+        const seen = self.readWindows(self.scratch(), .window_list) orelse return null;
+        for (seen) |s| {
+            if (point) |p| {
+                if (gnome.shown(s.w) and s.rect.contains(p[0], p[1])) return .{ .handle = s.handle, .pid = s.w.pid };
+            } else if (s.w.focused) return .{ .handle = s.handle, .pid = s.w.pid };
+        }
         return null;
     }
 
     pub fn windowRef(self: *Linux, handle: u64) ?display.WindowRef {
         if (!self.known(handle)) return null;
-        self.gap("windowRef");
-        return null;
+        const s = self.findWindow(self.scratch(), handle, .window_list) orelse return null;
+        return .{ .handle = s.handle, .pid = s.w.pid };
     }
 
+    /// Changes when a visible window appears or goes (US-030).
     pub fn topWindowStamp(self: *Linux) u64 {
-        self.gap("topWindowStamp");
-        return 0;
+        const a = self.scratch();
+        const seen = self.readWindows(a, .window_list) orelse return 0;
+        var ids: std.ArrayList(u64) = .empty;
+        for (seen) |s| if (gnome.shown(s.w)) ids.append(a, s.w.id) catch return 0;
+        std.mem.sort(u64, ids.items, {}, std.sort.asc(u64));
+        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(ids.items));
     }
 
     pub fn windowEvents(self: *Linux, window: u64) ?u64 {
@@ -279,36 +511,64 @@ pub const Linux = struct {
         self.gap("treeObserved");
     }
 
+    /// Main.activateWindow: active on return, without an activation token
+    /// (audit 4.1: 20 of 20).
     pub fn focusWindow(self: *Linux, handle: u64) display.FocusResult {
         if (!self.known(handle)) return .closed;
-        self.gap("focusWindow");
-        return .refused;
+        const s = self.findWindow(self.scratch(), handle, .window_manage) orelse return if (self.gapped()) .refused else .closed;
+        const g = &self.gnome.?;
+        const focused = g.activate(s.w.id) orelse {
+            self.gnomeFailed(g, .window_manage);
+            return .refused;
+        };
+        return if (focused) .ok else .refused;
     }
 
     pub fn windowPlacement(self: *Linux, handle: u64) ?display.Placement {
         if (!self.known(handle)) return null;
-        self.gap("windowPlacement");
-        return null;
+        const s = self.findWindow(self.scratch(), handle, .window_manage) orelse return null;
+        return .{ .frame = s.rect, .pid = s.w.pid, .minimized = s.w.minimized, .maximized = s.w.maximized, .elevated = false };
     }
 
+    fn setResult(self: *Linux, g: *gnome.Desktop, r: gnome.Desktop.Set) display.SetResult {
+        return switch (r) {
+            .ok => |b| .{ .ok = g.physical(b) },
+            .closed => .closed,
+            .failed => blk: {
+                self.gnomeFailed(g, .window_manage);
+                break :blk .failed;
+            },
+        };
+    }
+
+    /// Restores a minimized or maximized window without focusing it, then
+    /// places its frame (US-084). `activate` changes nothing: under GNOME
+    /// no route of window_set focuses the window.
     pub fn placeWindow(self: *Linux, handle: u64, frame: display.Rect, activate: bool) display.SetResult {
-        _ = .{ frame, activate };
+        _ = activate;
         if (!self.known(handle)) return .closed;
-        self.gap("placeWindow");
-        return .failed;
+        const s = self.findWindow(self.scratch(), handle, .window_manage) orelse return if (self.gapped()) .failed else .closed;
+        const g = &self.gnome.?;
+        return self.setResult(g, g.place(s.w.id, g.logical(frame)));
     }
 
     pub fn showWindow(self: *Linux, handle: u64, state: display.ShowState, activate: bool) display.SetResult {
-        _ = .{ state, activate };
+        _ = activate;
         if (!self.known(handle)) return .closed;
-        self.gap("showWindow");
-        return .failed;
+        const s = self.findWindow(self.scratch(), handle, .window_manage) orelse return if (self.gapped()) .failed else .closed;
+        const g = &self.gnome.?;
+        return self.setResult(g, g.setState(s.w.id, @tagName(state)));
     }
 
     pub fn closeWindow(self: *Linux, handle: u64) display.SetResult {
         if (!self.known(handle)) return .closed;
-        self.gap("closeWindow");
-        return .failed;
+        const s = self.findWindow(self.scratch(), handle, .window_manage) orelse return if (self.gapped()) .failed else .closed;
+        const g = &self.gnome.?;
+        const found = g.close(s.w.id) orelse {
+            self.gnomeFailed(g, .window_manage);
+            return .failed;
+        };
+        return if (found) .{ .ok = s.rect } else .closed;
     }
 
     // ---------------------------------------------------------------- foreground guard
@@ -349,26 +609,23 @@ pub const Linux = struct {
 
     pub fn appPid(self: *Linux, handle: u64) ?u32 {
         if (!self.known(handle)) return null;
-        self.gap("appPid");
-        return null;
+        const s = self.findWindow(self.scratch(), handle, .window_list) orelse return null;
+        return if (s.w.pid > 0) s.w.pid else null;
     }
 
+    /// This process and its ancestors (Claude Code): `force` ends none.
     pub fn processAncestors(self: *Linux, arena: std.mem.Allocator) []const u32 {
-        _ = arena;
-        self.gap("processAncestors");
-        return &.{};
+        return proc.ancestors(arena, self.io);
     }
 
     pub fn processAlive(self: *Linux, pid: u32) bool {
-        _ = pid;
-        self.gap("processAlive");
-        return false;
+        _ = self;
+        return proc.alive(pid);
     }
 
     pub fn terminateProcess(self: *Linux, pid: u32) bool {
-        _ = pid;
-        self.gap("terminateProcess");
-        return false;
+        _ = self;
+        return proc.terminate(pid);
     }
 
     // ---------------------------------------------------------------- accessibility
@@ -502,7 +759,19 @@ test {
     _ = @import("linux/wire/ei_test.zig");
     _ = @import("linux/wire/xkb.zig");
     _ = capabilities;
+    _ = detect;
     _ = @import("linux/selftest.zig");
+    _ = @import("linux/common/gvariant.zig");
+    _ = @import("linux/common/gvdb.zig");
+    _ = @import("linux/gnome/dconf.zig");
+    _ = @import("linux/gnome/extension.zig");
+    _ = @import("linux/gnome/displays.zig");
+    _ = @import("linux/gnome/shell.zig");
+    _ = @import("linux/gnome/desktop.zig");
+    _ = @import("linux/gnome/setup.zig");
+    _ = @import("linux/gnome/input_probe.zig");
+    if (@import("build_options").test_hooks) _ = @import("linux/gnome/uinput.zig");
+    _ = @import("linux/gnome/instrument.zig");
 }
 
 test "without libxkbcommon, type and key answer its absence through the dispatcher and send nothing" {
@@ -575,4 +844,90 @@ test "a keepassxc process started outside any application scope is denied by its
     try testing.expectEqual(core.policy.Level.deny, p.levelOfNames(names));
     // A gone process has no name.
     try testing.expectEqual(@as(usize, 0), backend.processNames(arena.allocator(), 0x7fff_fff0).len);
+}
+
+test "DisplayConfig silent for 200 ms: screenshot answers that the displays are unreadable, without acting" {
+    const testing = std.testing;
+    const PrivateBus = @import("linux/wire/dbus_test.zig").PrivateBus;
+    var b: PrivateBus = undefined;
+    b.start() catch |e| if (e == error.FileNotFound) return error.SkipZigTest else return e;
+    defer b.stop();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // A Mutter that owns DisplayConfig and never answers.
+    var mutter = try dbus.Connection.open(testing.allocator, b.address, 2000);
+    defer mutter.deinit();
+    try testing.expect(try mutter.requestName(arena.allocator(), "org.gnome.Mutter.DisplayConfig", 1000));
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+    try map.put("DBUS_SESSION_BUS_ADDRESS", b.address);
+
+    var backend: Linux = .initWith(testing.allocator, testing.io, .{});
+    defer backend.deinit();
+    backend.detected.family = .gnome;
+    backend.gnome = gnome.Desktop.open(testing.allocator, testing.io, &map) orelse return error.NoSessionBus;
+    const Server = core.mcp.Server(Linux, core.tools.all);
+    var server: Server = .init(testing.allocator, testing.io, &backend, .{});
+    defer server.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const t0 = @import("linux/wire/sock.zig").nowNs();
+    try server.handleMessage("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"screenshot\",\"arguments\":{}}}", &out.writer);
+    const took_ms = (@import("linux/wire/sock.zig").nowNs() - t0) / std.time.ns_per_ms;
+    try testing.expect(std.mem.indexOf(u8, out.written(), gnome_displays.unresponsive) != null);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"isError\":true") != null);
+    try testing.expect(took_ms >= 200 and took_ms < 1000);
+}
+
+test "an extension of another version names both versions in the refusal of every tool that depends on it" {
+    const testing = std.testing;
+    const PrivateBus = @import("linux/wire/dbus_test.zig").PrivateBus;
+    const extension = @import("linux/gnome/extension.zig");
+    var b: PrivateBus = undefined;
+    b.start() catch |e| if (e == error.FileNotFound) return error.SkipZigTest else return e;
+    defer b.stop();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // A Shell that owns both names and serves an extension of another
+    // version.
+    var fake = try dbus.Connection.open(testing.allocator, b.address, 2000);
+    defer fake.deinit();
+    try testing.expect(try fake.requestName(arena.allocator(), shell.shell_name, 1000));
+    try testing.expect(try fake.requestName(arena.allocator(), shell.bus_name, 1000));
+    const Serve = struct {
+        fn run(c: *dbus.Connection) void {
+            var sa: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer sa.deinit();
+            while (true) {
+                const m = (c.next(sa.allocator(), 2000) catch return) orelse return;
+                if (m.header.kind != .call) continue;
+                if (std.mem.eql(u8, m.header.member orelse "", "Version")) {
+                    c.reply(sa.allocator(), m, .{@as([]const u8, "0.0.1+0badc0de")}) catch return;
+                    return;
+                }
+            }
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Serve.run, .{&fake});
+    var map: std.process.Environ.Map = .init(testing.allocator);
+    defer map.deinit();
+    try map.put("DBUS_SESSION_BUS_ADDRESS", b.address);
+
+    var backend: Linux = .initWith(testing.allocator, testing.io, .{});
+    defer backend.deinit();
+    backend.detected = .{ .family = .gnome, .wayland = true, .compositor = "GNOME Shell", .version = "51.1", .supported = true, .remote_desktop = true };
+    backend.gnome = gnome.Desktop.open(testing.allocator, testing.io, &map) orelse return error.NoSessionBus;
+    t.join();
+    backend.compose();
+    const want = "Extension GNOME de version 0.0.1+0badc0de, serveur " ++ extension.version ++ " : relance neo-compute setup puis reconnecte-toi.";
+    try testing.expectEqualStrings(want, backend.caps.refusal("window_list").?);
+    try testing.expectEqualStrings(want, backend.caps.refusal("cursor_position").?);
+    // Through the dispatcher, without acting.
+    const Server = core.mcp.Server(Linux, core.tools.all);
+    var server: Server = .init(testing.allocator, testing.io, &backend, .{});
+    defer server.deinit();
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try server.handleMessage("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"window_list\",\"arguments\":{}}}", &out.writer);
+    try testing.expect(std.mem.indexOf(u8, out.written(), want) != null);
 }

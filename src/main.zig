@@ -34,8 +34,10 @@ const usage =
     \\                   [--policy FILE] [--rearm-key COMBO] [--capture auto|gdi] [--no-indicator]
     \\       neo-compute bench <all|transport|diff|capture|capture-gdi|snapshot|screenshot|window_list|ui_tree|settle|marks|bg-act|bg-settle|bg-capture|APP>
     \\                         [--iterations N] [--check BASELINE.json] [--write-baseline FILE] [--capture auto|gdi]
-    \\       neo-compute selftest [--capture auto|gdi]
+    \\       neo-compute selftest [--capture auto|gdi] [--real-session]
     \\       neo-compute selftest --background
+    \\       neo-compute setup [--uninstall]
+    \\       neo-compute input-probe [--real-session] [--uinput] [--panel] [SECONDS]
     \\       neo-compute clipboard-probe [SECONDS]
     \\       neo-compute bg-probe [dump] [autofocus=on|off] [only=PRIMITIVE]
     \\                            [window|show|launch|notepad|calculator|settings|explorer|chrome|vscode]...
@@ -59,14 +61,46 @@ pub fn main(init: std.process.Init) !u8 {
     if (@hasDecl(Backend, "initProcess")) Backend.initProcess();
     if (args.len > 1 and std.mem.eql(u8, args[1], "bench")) return benchCommand(init, args[2..]);
     if (args.len > 1 and std.mem.eql(u8, args[1], "selftest")) {
+        // P5 (US-081): under Linux, `--real-session` lets Arthur run it on
+        // his own session; without it a selftest outside a test session is
+        // refused with code 2.
+        var real_session = false;
+        var rest: std.ArrayList([:0]const u8) = .empty;
+        for (args[2..]) |a| {
+            if (builtin.os.tag == .linux and std.mem.eql(u8, a, "--real-session")) real_session = true else try rest.append(init.arena.allocator(), a);
+        }
+        if (@hasDecl(Backend, "selftestAllowed")) if (Backend.selftestAllowed(init.environ_map, real_session)) |why| {
+            std.debug.print("{s}\n", .{why});
+            return 2;
+        };
+        const sargs = rest.items;
         // US-044: the background actions against a covered window.
-        if (args.len == 3 and std.mem.eql(u8, args[2], "--background")) return selftestCommand(init, true);
-        if (args.len == 4 and std.mem.eql(u8, args[2], "--capture") and captureMode(args[3])) return selftestCommand(init, false);
-        if (args.len != 2) {
+        if (sargs.len == 1 and std.mem.eql(u8, sargs[0], "--background")) return selftestCommand(init, true, real_session);
+        if (sargs.len == 2 and std.mem.eql(u8, sargs[0], "--capture") and captureMode(sargs[1])) return selftestCommand(init, false, real_session);
+        if (sargs.len != 0) {
             std.debug.print("{s}{s}", .{ capture_usage, usage });
             return 2;
         }
-        return selftestCommand(init, false);
+        return selftestCommand(init, false, real_session);
+    }
+    // US-082: installs or removes the GNOME Shell extension (P4).
+    if (args.len > 1 and std.mem.eql(u8, args[1], "setup") and @hasDecl(Backend, "setup")) {
+        const uninstall = args.len == 3 and std.mem.eql(u8, args[2], "--uninstall");
+        if (args.len > 3 or (args.len == 3 and !uninstall)) {
+            std.debug.print("{s}", .{usage});
+            return 2;
+        }
+        var out_buf: [4096]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
+        defer stdout.interface.flush() catch {};
+        return Backend.setup(init.gpa, init.io, init.environ_map, &stdout.interface, uninstall);
+    }
+    // US-083: probe A24, the classification of physical and injected input.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "input-probe") and @hasDecl(Backend, "inputProbe")) {
+        var err_buf: [4096]u8 = undefined;
+        var stderr = std.Io.File.stderr().writerStreaming(init.io, &err_buf);
+        defer stderr.interface.flush() catch {};
+        return Backend.inputProbe(init.gpa, init.io, init.environ_map, &stderr.interface, args[2..]);
     }
     // A11 (US-035): the formats and owner of each new clipboard content,
     // never the content, for SECONDS (default 120).
@@ -224,10 +258,17 @@ fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, re
     var stdin = std.Io.File.stdin().readerStreaming(init.io, in_buf);
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &out_buf);
 
-    var backend: Backend = initBackend(init.gpa, init.io);
+    var backend: Backend = initBackend(init.gpa, init.io, env);
     // The server of the process tests logs the fake's inputs on stderr.
     if (build_options.fake_backend) backend.trace = true;
     defer if (@hasDecl(Backend, "deinit")) backend.deinit();
+    // US-081: what this session offers, on stderr at start.
+    if (@hasDecl(Backend, "writeCapabilities")) {
+        var cap_buf: [4096]u8 = undefined;
+        var cap_err = std.Io.File.stderr().writerStreaming(init.io, &cap_buf);
+        backend.writeCapabilities(&cap_err.interface) catch {};
+        cap_err.interface.flush() catch {};
+    }
     var server: Server = .init(init.gpa, init.io, &backend, options);
     defer server.deinit();
     // US-034: the frame and label shown while an action runs or the server
@@ -256,8 +297,10 @@ fn acquireInstance(env: *const std.process.Environ.Map) mcp.Instance {
     return if (Backend.acquireInstance()) .exclusive else .second;
 }
 
-/// A backend that reads files takes the process's `Io` (Linux, US-070).
-fn initBackend(gpa: std.mem.Allocator, io: std.Io) Backend {
+/// A backend that reads files takes the process's `Io` (Linux, US-070);
+/// one that detects its session reads the environment too (US-081).
+fn initBackend(gpa: std.mem.Allocator, io: std.Io, map: *const std.process.Environ.Map) Backend {
+    if (@hasDecl(Backend, "initSession")) return .initSession(gpa, io, map);
     if (!@hasDecl(Backend, "init")) return .{};
     if (@typeInfo(@TypeOf(Backend.init)).@"fn".param_types.len == 2) return .init(gpa, io);
     return .init(gpa);
@@ -348,7 +391,7 @@ fn benchCommand(init: std.process.Init, args: []const [:0]const u8) !u8 {
     return 0;
 }
 
-fn selftestCommand(init: std.process.Init, background: bool) !u8 {
+fn selftestCommand(init: std.process.Init, background: bool, real_session: bool) !u8 {
     var err_buf: [4096]u8 = undefined;
     var stderr = std.Io.File.stderr().writerStreaming(init.io, &err_buf);
     defer stderr.interface.flush() catch {};
@@ -360,9 +403,11 @@ fn selftestCommand(init: std.process.Init, background: bool) !u8 {
         try stderr.interface.print("selftest: platform FAILED: this build has no background selftest\n", .{});
         return 1;
     }
-    const failed = if (!background)
-        try Backend.selftest(init.gpa, init.io, init.environ_map, &stderr.interface)
-    else if (comptime @hasDecl(Backend, "selftestBackground"))
+    const failed = if (!background) blk: {
+        if (comptime @typeInfo(@TypeOf(Backend.selftest)).@"fn".param_types.len == 5)
+            break :blk try Backend.selftest(init.gpa, init.io, init.environ_map, &stderr.interface, real_session);
+        break :blk try Backend.selftest(init.gpa, init.io, init.environ_map, &stderr.interface);
+    } else if (comptime @hasDecl(Backend, "selftestBackground"))
         try Backend.selftestBackground(init.gpa, init.io, init.environ_map, &stderr.interface)
     else
         unreachable; // refused above

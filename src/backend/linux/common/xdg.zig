@@ -16,6 +16,16 @@ fn base(arena: std.mem.Allocator, env: *const std.process.Environ.Map, variable:
     return try std.fs.path.join(arena, &.{ home, fallback });
 }
 
+/// `$XDG_DATA_HOME`, else `$HOME/.local/share` (the GNOME extensions).
+pub fn dataHome(arena: std.mem.Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
+    return base(arena, env, "XDG_DATA_HOME", ".local/share");
+}
+
+/// `$XDG_CONFIG_HOME`, else `$HOME/.config` (the dconf user database).
+pub fn configHome(arena: std.mem.Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
+    return base(arena, env, "XDG_CONFIG_HOME", ".config");
+}
+
 pub fn policyPath(arena: std.mem.Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
     const dir = try base(arena, env, "XDG_CONFIG_HOME", ".config") orelse return null;
     return try std.fs.path.join(arena, &.{ dir, "neo-compute", "policy.json" });

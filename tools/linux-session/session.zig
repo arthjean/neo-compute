@@ -295,6 +295,8 @@ pub const Session = struct {
             },
         }
         s.compositor_log = try std.fmt.allocPrint(s.a, "{s}/compositor.log", .{s.log_dir});
+        const registered = try s.path(&.{ s.nc, "display-registered" });
+        const registered_before = s.lineCount(registered);
         s.compositor_pid = try s.spawnService("compositor", argv.items, &env);
 
         const deadline = s.nowNs() + @as(i96, s.opts.start_timeout_ms) * std.time.ns_per_ms;
@@ -325,6 +327,13 @@ pub const Session = struct {
             }
         }
         if (s.family == .gnome and s.opts.test_compositor == null) {
+            // GNOME Shell owns its name before its startup is complete:
+            // until then it maps no window and focuses none. It tells GDM
+            // once it is (the fake GDM writes a line), at each start.
+            while (s.lineCount(registered) <= registered_before) {
+                if (s.abort.load(.acquire) or s.nowNs() > deadline or !s.running(s.compositor_pid)) return fail;
+                s.sleepMs(20);
+            }
             if (try s.leaveOverview(deadline)) |f| return f;
         }
         if (s.family == .sway) {
@@ -358,6 +367,12 @@ pub const Session = struct {
         }
         if (!seen and s.running(s.compositor_pid)) return null;
         return .{ .code = 2, .message = try std.fmt.allocPrint(s.a, "La vue d'ensemble de GNOME Shell ne s'est pas fermée : journal {s}", .{s.compositor_log}) };
+    }
+
+    /// Lines of a file the session's services append to; 0 when absent.
+    fn lineCount(s: *Session, p: []const u8) usize {
+        const text = proc.readAll(s.a, p, 1024 * 1024) catch return 0;
+        return std.mem.count(u8, text, "\n");
     }
 
     /// `gdbus call` in the session; its standard output.
@@ -552,6 +567,7 @@ pub const Session = struct {
     /// check.
     pub fn tick(s: *Session) void {
         s.reaper.reap(s.a);
+        s.checkRestart();
         s.watch.poll(s.a, s.io, s.real, s.root, &s.differences);
         const now = s.nowNs();
         if (now - s.last_live_ns < std.time.ns_per_s) return;
@@ -559,6 +575,34 @@ pub const Session = struct {
         witness.live(s.a, s.io, s.real, s.root, s.rt, &s.session_pids, &s.reported, &s.differences) catch |err| {
             s.differences.append(s.a, std.fmt.allocPrint(s.a, "contrôle de la session impossible ({t})", .{err}) catch return) catch {};
         };
+    }
+
+    /// A command of the session asks for a new compositor by creating
+    /// `<nc>/restart-compositor`: GNOME Shell loads an extension installed
+    /// by `neo-compute setup` only when it starts, and under Wayland
+    /// nothing restarts it but a new session (US-082). The launcher stops
+    /// the compositor, starts it again as at the start, and writes `ok` or
+    /// the failure into `<nc>/restart-compositor.done`. Its clients die
+    /// with it, as at a new login.
+    fn checkRestart(s: *Session) void {
+        if (!s.started or s.compositor_pid == 0) return;
+        const request = std.fmt.allocPrint(s.a, "{s}/restart-compositor", .{s.nc}) catch return;
+        if (!exists(request)) return;
+        const cwd = std.Io.Dir.cwd();
+        cwd.deleteFile(s.io, request) catch {};
+        const done = std.fmt.allocPrint(s.a, "{s}/restart-compositor.done", .{s.nc}) catch return;
+        _ = linux.kill(s.compositor_pid, .TERM);
+        const deadline = s.nowNs() + 5 * std.time.ns_per_s;
+        while (s.reaper.take(s.compositor_pid) == null) {
+            if (s.nowNs() > deadline) {
+                _ = linux.kill(s.compositor_pid, .KILL);
+            }
+            s.reaper.reap(s.a);
+            s.sleepMs(10);
+        }
+        s.compositor_pid = 0;
+        const verdict: []const u8 = if (s.startCompositor() catch null) |f| f.message else if (s.compositor_pid == 0) "le compositeur n'a pas démarré" else "ok";
+        cwd.writeFile(s.io, .{ .sub_path = done, .data = verdict }) catch {};
     }
 
     /// Kills every process of the session, removes its runtime folder, and

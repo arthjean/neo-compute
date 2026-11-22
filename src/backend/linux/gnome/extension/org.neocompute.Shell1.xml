@@ -1,0 +1,106 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.neocompute.Shell1: what the neo-compute extension gives the server
+  (tasks/prd-linux-port.md, US-082 to US-085). The extension answers only a
+  caller whose /proc/<pid>/exe is the path in its trusted-exe file; any
+  other caller gets org.freedesktop.DBus.Error.AccessDenied. The server
+  reads this file through tools/protogen, the extension at enable time.
+  Coordinates are those of the Shell's stage (logical pixels in the
+  logical layout mode); the server converts them.
+-->
+<node>
+  <interface name="org.neocompute.Shell1">
+    <!-- The version of the binary that installed the extension. -->
+    <method name="Version">
+      <arg name="version" type="s" direction="out"/>
+    </method>
+    <!--
+      Every window of the display, top of the stacking order first
+      (sort_windows_by_stacking). Each:
+      Mutter id, title, wm_class, application id, pid, frame (x y w h),
+      buffer (x y w h), monitor, stacking rank (0: top), minimized,
+      focused, workspace (-1: every workspace), on the active workspace,
+      maximized, transient_for (0: none), a11y-dbus-name,
+      a11y-object-path, window type, skip_taskbar.
+    -->
+    <method name="ListWindows">
+      <arg name="windows" type="a(tsssu(iiii)(iiii)iibbibbtssub)" direction="out"/>
+    </method>
+    <!-- Main.activateWindow: whether the window has the focus on return. -->
+    <method name="Activate">
+      <arg name="id" type="t" direction="in"/>
+      <arg name="focused" type="b" direction="out"/>
+    </method>
+    <!--
+      Restores a minimized or maximized window without focusing it, then
+      moves and resizes its frame; answers once the frame is the one asked
+      or 250 ms later, with the frame obtained.
+    -->
+    <method name="Place">
+      <arg name="id" type="t" direction="in"/>
+      <arg name="frame" type="(iiii)" direction="in"/>
+      <arg name="found" type="b" direction="out"/>
+      <arg name="obtained" type="(iiii)" direction="out"/>
+    </method>
+    <!-- normal, minimized or maximized, never focusing the window. -->
+    <method name="SetState">
+      <arg name="id" type="t" direction="in"/>
+      <arg name="state" type="s" direction="in"/>
+      <arg name="found" type="b" direction="out"/>
+      <arg name="obtained" type="(iiii)" direction="out"/>
+    </method>
+    <!-- Meta.Window.delete: what the close button does. -->
+    <method name="Close">
+      <arg name="id" type="t" direction="in"/>
+      <arg name="found" type="b" direction="out"/>
+    </method>
+    <!-- global.get_pointer(): stage coordinates. -->
+    <method name="Pointer">
+      <arg name="x" type="i" direction="out"/>
+      <arg name="y" type="i" direction="out"/>
+    </method>
+    <!-- Each monitor: its geometry, its work area and its scale. -->
+    <method name="Monitors">
+      <arg name="monitors" type="a((iiii)(iiii)d)" direction="out"/>
+    </method>
+    <!--
+      The input devices that became Mutter's last input device since the
+      last reset (US-083, last-device-changed): device name, physical (a
+      non-empty device node), device node, times it became the last one.
+    -->
+    <method name="InputStats">
+      <arg name="devices" type="a(sbsu)" direction="out"/>
+    </method>
+    <method name="ResetInputStats"/>
+    <!--
+      The kill switch's sequence (decision 0014, A24): seq counts the
+      switches to a physical device since the extension started, never
+      reset; last_ms is the Clutter time (CLOCK_MONOTONIC, ms) of the event
+      that made the last one. A caller reads seq before an action and asks
+      again after: a larger seq is a physical gesture in between, even when
+      a PhysicalInput signal was lost.
+    -->
+    <method name="InputState">
+      <arg name="seq" type="t" direction="out"/>
+      <arg name="last_ms" type="t" direction="out"/>
+    </method>
+    <!--
+      The input devices of the seat: name, device node (empty for a
+      virtual one), kind (pointer, key, touch, tablet or other) and whether
+      it counts as physical.
+    -->
+    <method name="Devices">
+      <arg name="devices" type="a(sssb)" direction="out"/>
+    </method>
+    <!--
+      A physical device (a non-empty device node) became the last input
+      device: kind is pointer or key, seq the new InputState seq.
+    -->
+    <signal name="PhysicalInput">
+      <arg name="kind" type="s"/>
+      <arg name="device" type="s"/>
+      <arg name="seq" type="t"/>
+    </signal>
+  </interface>
+</node>

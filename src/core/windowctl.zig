@@ -127,7 +127,10 @@ pub fn set(ctx: anytype, handle: u64, rect: ?[4]i32, display_index: ?u32, state:
 /// Whether `pid` (executable `exe`) is neo-compute, one of its ancestors or
 /// a protected system process.
 fn isProtected(ctx: anytype, pid: u32, exe: []const u8) bool {
-    for (protected) |name| if (std.ascii.eqlIgnoreCase(name, exe)) return true;
+    // The backend names its system's own (Linux, US-084).
+    const B = @TypeOf(ctx.backend.*);
+    const names: []const []const u8 = if (@hasDecl(B, "protected_processes")) B.protected_processes else &protected;
+    for (names) |name| if (std.ascii.eqlIgnoreCase(name, exe)) return true;
     return std.mem.indexOfScalar(u32, ctx.backend.processAncestors(ctx.arena), pid) != null;
 }
 

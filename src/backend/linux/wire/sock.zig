@@ -108,15 +108,18 @@ pub fn recvSome(fd: i32, buf: []u8, fds_out: *std.ArrayList(i32), gpa: std.mem.A
 }
 
 /// Waits until `fd` can be read, or fails with `Timeout` at `deadline`.
+/// A deadline already past still polls once: what is ready is read, so a
+/// wait of 0 ms drains what came meanwhile.
 pub fn waitReadable(fd: i32, deadline: ?u64) Error!void {
     while (true) {
         var pfd = [1]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
         var ts: linux.timespec = undefined;
         var tsp: ?*linux.timespec = null;
+        var last = false;
         if (deadline) |d| {
             const now = nowNs();
-            if (now >= d) return error.Timeout;
-            const left = d - now;
+            const left = if (now >= d) 0 else d - now;
+            last = left == 0;
             ts = .{ .sec = @intCast(left / std.time.ns_per_s), .nsec = @intCast(left % std.time.ns_per_s) };
             tsp = &ts;
         }
@@ -126,10 +129,22 @@ pub fn waitReadable(fd: i32, deadline: ?u64) Error!void {
             .INTR => continue,
             else => return error.Disconnected,
         }
-        if (rc == 0) continue; // the deadline check above ends the wait
+        if (rc == 0) {
+            if (last) return error.Timeout;
+            continue;
+        }
         if (pfd[0].revents & linux.POLL.IN != 0) return;
         if (pfd[0].revents & (linux.POLL.HUP | linux.POLL.ERR | linux.POLL.NVAL) != 0) return error.Disconnected;
     }
+}
+
+test "a wait whose deadline is past still reads what is ready" {
+    var fds: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));
+    defer closeAll(&fds);
+    try std.testing.expectError(error.Timeout, waitReadable(fds[0], deadlineIn(0)));
+    _ = linux.write(fds[1], "x", 1);
+    try waitReadable(fds[0], deadlineIn(0));
 }
 
 pub fn closeAll(fds: []const i32) void {

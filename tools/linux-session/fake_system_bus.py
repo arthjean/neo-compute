@@ -7,7 +7,9 @@ real GDM and logind (audit section 12); these stand-ins answer instead.
 
   --gdm     org.gnome.DisplayManager: the version GNOME Shell reads before
             it accepts to lock (misc/loginManager.js canLock), and the
-            RegisterSession and RegisterDisplay calls it makes at startup.
+            RegisterSession and RegisterDisplay calls it makes at startup;
+            each RegisterDisplay adds a line to
+            $XDG_RUNTIME_DIR/nc/display-registered.
   --login1  org.freedesktop.login1: one session of the user whose
             LockedHint the selftest changes (SetLockedHint), as logind
             would for a locker under sway or labwc.
@@ -85,6 +87,11 @@ class Fake:
             conn.register_object(SESSION_PATH, info.interfaces[1], self.session_call, self.session_get, None)
 
     def gdm_call(self, conn, sender, path, iface, method, params, inv):
+        if method == "RegisterDisplay":
+            # GNOME Shell calls it once its startup is complete: the
+            # launcher waits for this line at each start of the Shell.
+            with open(os.path.join(os.environ["XDG_RUNTIME_DIR"], "nc", "display-registered"), "a", encoding="utf-8") as f:
+                f.write("registered\n")
         if method == "OpenReauthenticationChannel":
             inv.return_dbus_error("org.gnome.DisplayManager.Error", "faux GDM : pas de canal")
             return

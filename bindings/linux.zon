@@ -47,6 +47,48 @@
             .members = .{ "Start", "Stop", "Closed", "SessionId", "ConnectToEIS" },
         },
         .{
+            .source = "mutter",
+            .file = "data/dbus-interfaces/org.gnome.Mutter.DisplayConfig.xml",
+            .interface = "org.gnome.Mutter.DisplayConfig",
+            .members = .{ "GetCurrentState", "ApplyMonitorsConfig", "MonitorsChanged" },
+        },
+        .{
+            .source = "gnome_shell",
+            .file = "data/dbus-interfaces/org.gnome.Shell.xml",
+            .interface = "org.gnome.Shell",
+            .members = .{"ShellVersion"},
+        },
+        .{
+            .source = "gnome_shell",
+            .file = "data/dbus-interfaces/org.gnome.Shell.Extensions.xml",
+            .interface = "org.gnome.Shell.Extensions",
+            .members = .{ "GetExtensionInfo", "UserExtensionsEnabled" },
+        },
+        .{
+            .source = "dconf",
+            .file = "dconf-0.49.0-service-ca.desrt.dconf.xml/service/ca.desrt.dconf.xml",
+            .interface = "ca.desrt.dconf.Writer",
+            .members = .{"Change"},
+        },
+        .{
+            .source = "neocompute",
+            .file = "org.neocompute.Shell1.xml",
+            .interface = "org.neocompute.Shell1",
+            .members = .{ "Version", "ListWindows", "Activate", "Place", "SetState", "Close", "Pointer", "Monitors", "InputStats", "ResetInputStats", "InputState", "Devices", "PhysicalInput" },
+        },
+        .{
+            .source = "neocompute",
+            .file = "org.neocompute.Shell1.Test.xml",
+            .interface = "org.neocompute.Shell1.Test",
+            .members = .{ "SimulatePhysical", "CountEvents", "EventCounts" },
+        },
+        .{
+            .source = "kwin_main",
+            .file = "src/org.kde.KWin.xml",
+            .interface = "org.kde.KWin",
+            .members = .{"supportInformation"},
+        },
+        .{
             .source = "introspected",
             .file = "org.kde.KWin.EIS.RemoteDesktop.xml",
             .interface = "org.kde.KWin.EIS.RemoteDesktop",

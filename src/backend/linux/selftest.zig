@@ -9,6 +9,9 @@
 //!   read 200 times (p50/p95), stopped, and its Closed signal.
 //! - `wayland`: the registry against audit table 1.2 for the family, then
 //!   a wl_shm buffer on memfd drawn on a surface.
+//! - EP-022 under GNOME: `extension`, `windows-list`, `windows-manage`,
+//!   `windows-focus`, `displays` and `input-classify`
+//!   (gnome/selftest_gnome.zig).
 //! - `ei`: under GNOME, Mutter's EIS: the absolute pointer at 20 points of
 //!   the fixture's canvas, each read back exact to the logical pixel, the
 //!   XKB keymap of the EI keyboard, a held key released < 50 ms after the
@@ -23,6 +26,8 @@ const ei = @import("wire/ei.zig");
 const xkb = @import("wire/xkb.zig");
 const sock = @import("wire/sock.zig");
 const capabilities = @import("capabilities.zig");
+const gnome = @import("gnome/selftest_gnome.zig");
+const Linux = @import("../linux.zig").Linux;
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
 
@@ -54,31 +59,59 @@ const rds = dbus.ifaces.org_gnome_Mutter_RemoteDesktop_Session;
 const kwin_eis = dbus.ifaces.org_kde_KWin_EIS_RemoteDesktop;
 const mutter_rd = "org.gnome.Mutter.RemoteDesktop";
 
-pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Writer) !?[]const u8 {
+pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Writer, real_session: bool) !?[]const u8 {
     var r: Report = .{ .log = log };
-    // A test session of tools/linux-session only (AGENTS.md).
+    // US-081: the table the server composes, as the first line.
+    var backend: Linux = .initSession(gpa, io, env);
+    backend.writeCapabilities(log) catch {};
+    const detected = backend.detected;
+    backend.deinit();
+
+    // A test session of tools/linux-session, or Arthur's own with
+    // `--real-session` (P5).
     const runtime = env.get("XDG_RUNTIME_DIR") orelse "";
-    const family = std.meta.stringToEnum(Family, env.get("NC_SESSION") orelse "") orelse {
+    const family = if (real_session) switch (detected.family) {
+        .gnome => Family.gnome,
+        .kde => Family.kde,
+        .wlroots => if (env.get("SWAYSOCK") != null) Family.sway else Family.labwc,
+        .inconnue => {
+            r.fail("platform", "no supported compositor found on this session", .{});
+            return r.failed;
+        },
+    } else std.meta.stringToEnum(Family, env.get("NC_SESSION") orelse "") orelse {
         r.fail("platform", "not a test session: run it through `zig build session -- <gnome|kde|sway|labwc> selftest`", .{});
         return r.failed;
     };
-    if (std.mem.indexOf(u8, runtime, "/nc-") == null) {
+    if (!real_session and std.mem.indexOf(u8, runtime, "/nc-") == null) {
         r.fail("platform", "XDG_RUNTIME_DIR is not a test session's: refused", .{});
         return r.failed;
     }
-    var caps: capabilities.Table = .{};
     var lib = xkb.Lib.load(xkb.library_name);
     defer if (lib) |l| {
         _ = std.c.dlclose(l.handle);
     };
-    caps.keyboard = lib != null;
-    log.print("selftest: session {t}\n", .{family}) catch {};
-    caps.write(log) catch {};
+    log.print("selftest: session {t}{s}\n", .{ family, if (real_session) " (real session)" else "" }) catch {};
 
     dbusControl(&r, gpa, env, family);
     waylandControl(&r, gpa, env, family);
     eiControl(&r, gpa, io, env, family, if (lib) |*l| l else null);
+    if (family == .gnome) gnomeControls(&r, gpa, io, env, real_session);
     return r.failed;
+}
+
+/// EP-022 under GNOME. On Arthur's own session the extension is his to
+/// install and its scale is his: `extension` and `displays` are skipped.
+fn gnomeControls(r: *Report, gpa: Allocator, io: std.Io, env: *const Environ.Map, real_session: bool) void {
+    if (real_session) {
+        r.skip("extension", "real session: neo-compute setup is yours to run", .{});
+    } else if (!gnome.extensionControl(r, gpa, io, env)) {
+        for ([_][]const u8{ "windows-list", "windows-manage", "windows-focus", "input-classify" }) |name| r.skip(name, "no extension", .{});
+        gnome.displaysControl(r, gpa, io, env);
+        return;
+    }
+    gnome.windowsControls(r, gpa, io, env);
+    if (real_session) r.skip("displays", "real session: the display scale is yours", .{}) else gnome.displaysControl(r, gpa, io, env);
+    gnome.inputControl(r, gpa, io, env);
 }
 
 // ---------------------------------------------------------------- dbus

@@ -112,6 +112,12 @@ fn testEnv(gpa: std.mem.Allocator, home: []const u8) !std.process.Environ.Map {
     try env.put("XDG_STATE_HOME", home);
     try env.put("XDG_RUNTIME_DIR", home);
     try env.put("WAYLAND_DISPLAY", "wayland-nc-test");
+    // The Linux backend detects its session on the session bus (US-081):
+    // none here, never the host's.
+    const bus = try std.fmt.allocPrint(gpa, "unix:path={s}/no-session-bus", .{home});
+    defer gpa.free(bus);
+    try env.put("DBUS_SESSION_BUS_ADDRESS", bus);
+    _ = env.swapRemove("SWAYSOCK");
     return env;
 }
 
@@ -203,9 +209,13 @@ test "the Linux server lists the 17 toolset tools and refuses what it cannot do 
 
     const shot = try s.send(call(3, "screenshot", "{}"));
     try testing.expect(std.mem.indexOf(u8, shot, "\"isError\":true") != null);
-    try testing.expect(std.mem.indexOf(u8, shot, "Linux : screenshot n'est pas encore disponible dans ce build. Aucune action exécutée.") != null);
+    // US-081: no session bus, so no known compositor: each tool names the
+    // capability it lacks; one with no capability row reaches a gap.
+    try testing.expect(std.mem.indexOf(u8, shot, "Linux (inconnue) : capture d'écran indisponible, compositeur non reconnu (ni GNOME, ni KDE, ni wlroots). Ouvre une session GNOME, KDE ou sway.") != null);
     const click = try s.send(call(4, "left_click", "{\"coordinate\":[5,5]}"));
-    try testing.expect(std.mem.indexOf(u8, click, "Linux : left_click n'est pas encore disponible dans ce build. Aucune action exécutée.") != null);
+    try testing.expect(std.mem.indexOf(u8, click, "Linux (inconnue) : pointeur indisponible, compositeur non reconnu") != null);
+    const tree = try s.send(call(6, "ui_tree", "{}"));
+    try testing.expect(std.mem.indexOf(u8, tree, "\"isError\":true") != null);
     const pong = try s.send("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n");
     try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}", pong);
 }
@@ -393,7 +403,9 @@ test "a stop signal writes the audit line of the running tool" {
     try testing.expect(std.mem.indexOf(u8, log, "\"result\":\"cancelled\"") != null);
 }
 
-const left_up_linux = "Linux : left_mouse_up n'est pas encore disponible dans ce build. Aucune action exécutée.";
+/// Without a session bus the compositor is unknown: the pointer is refused
+/// by the capability table (US-081), after the lock let the action run.
+const left_up_linux = "Linux (inconnue) : pointeur indisponible, compositeur non reconnu (ni GNOME, ni KDE, ni wlroots). Ouvre une session GNOME, KDE ou sway.";
 
 test "the Linux lock is per display, and a killed server leaves it to the next one" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;

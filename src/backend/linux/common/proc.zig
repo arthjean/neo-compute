@@ -95,10 +95,51 @@ pub fn exeName(arena: std.mem.Allocator, io: std.Io, pid: u32) ?[]const u8 {
     return arena.dupe(u8, exeBaseName(buf[0..n])) catch null;
 }
 
+/// A `/proc/<pid>/` file, read to its end: every one reports a size of 0,
+/// and `readFileAlloc` reads nothing of such a file.
 fn readProc(arena: std.mem.Allocator, io: std.Io, pid: u32, comptime rest: []const u8) ?[]const u8 {
+    _ = io;
     var path_buf: [96]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/" ++ rest, .{pid}) catch return null;
-    return std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 * 1024)) catch null;
+    const path = std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/" ++ rest, .{pid}, 0) catch return null;
+    return readRegular(arena, path);
+}
+
+/// The parent of `pid` (`/proc/<pid>/stat`, the field after the command
+/// name, which may hold spaces and parentheses), null when it is gone.
+pub fn parentOf(arena: std.mem.Allocator, io: std.Io, pid: u32) ?u32 {
+    const stat = readProc(arena, io, pid, "stat") orelse return null;
+    const close = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return null;
+    var it = std.mem.tokenizeScalar(u8, stat[close + 1 ..], ' ');
+    _ = it.next() orelse return null; // state
+    return std.fmt.parseInt(u32, it.next() orelse return null, 10) catch null;
+}
+
+/// This process and its ancestors up to init (at most 32), for `force`:
+/// neo-compute never ends itself or Claude Code.
+pub fn ancestors(arena: std.mem.Allocator, io: std.Io) []const u32 {
+    var out: std.ArrayList(u32) = .empty;
+    var pid: u32 = @intCast(std.os.linux.getpid());
+    while (out.items.len < 32 and pid > 1) {
+        out.append(arena, pid) catch break;
+        pid = parentOf(arena, io, pid) orelse break;
+    }
+    return out.items;
+}
+
+/// Whether process `pid` exists (signal 0; EPERM: another user's).
+pub fn alive(pid: u32) bool {
+    if (pid == 0) return false;
+    const rc = std.os.linux.kill(@intCast(pid), @fromBackingInt(@intCast(0)));
+    return switch (std.os.linux.errno(rc)) {
+        .SUCCESS, .PERM => true,
+        else => false,
+    };
+}
+
+/// Ends process `pid` as Windows' TerminateProcess does (SIGKILL).
+pub fn terminate(pid: u32) bool {
+    if (pid <= 1) return false;
+    return std.os.linux.errno(std.os.linux.kill(@intCast(pid), .KILL)) == .SUCCESS;
 }
 
 /// The first 64 KiB of the regular file at `path`, or null. Opened without
@@ -106,7 +147,7 @@ fn readProc(arena: std.mem.Allocator, io: std.Io, pid: u32, comptime rest: []con
 /// process's own root, so a process in a mount namespace of its own chooses
 /// what `.flatpak-info` is there, a FIFO that would block the dispatcher
 /// included.
-fn readRegular(arena: std.mem.Allocator, path: [:0]const u8) ?[]const u8 {
+pub fn readRegular(arena: std.mem.Allocator, path: [:0]const u8) ?[]const u8 {
     const linux = std.os.linux;
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true }, 0);
     if (linux.errno(rc) != .SUCCESS) return null;
@@ -196,6 +237,17 @@ test "a FIFO in place of .flatpak-info is refused without blocking, a regular fi
     const file = try std.fmt.allocPrintSentinel(a, "{s}/info", .{dir}, 0);
     try testing.expectEqualStrings("org.keepassxc.KeePassXC", flatpakIdFromInfo(readRegular(a, file).?).?);
     try testing.expectEqual(@as(?[]const u8, null), readRegular(a, "/nonexistent/.flatpak-info"));
+}
+
+test "this process's ancestors start with itself, the parent read from /proc" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const chain = ancestors(arena.allocator(), testing.io);
+    try testing.expect(chain.len >= 2);
+    try testing.expectEqual(@as(u32, @intCast(std.os.linux.getpid())), chain[0]);
+    try testing.expectEqual(@as(u32, @intCast(std.os.linux.getppid())), chain[1]);
+    try testing.expect(alive(chain[0]));
+    try testing.expect(!alive(0x7fff_fff0));
 }
 
 test "the executable base name, a replaced file included" {

@@ -350,13 +350,13 @@ test "twenty corrupted messages each close the connection with a typed error" {
 
 // ---------------------------------------------------------------- a private bus
 
-const PrivateBus = struct {
+pub const PrivateBus = struct {
     tmp: std.testing.TmpDir,
     daemon: std.process.Child,
     address: []const u8,
     buf: [256]u8,
 
-    fn start(self: *PrivateBus) !void {
+    pub fn start(self: *PrivateBus) !void {
         self.tmp = testing.tmpDir(.{});
         var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
         const dir = dir_buf[0..try self.tmp.dir.realPath(testing.io, &dir_buf)];
@@ -391,7 +391,7 @@ const PrivateBus = struct {
         return error.DaemonDidNotStart;
     }
 
-    fn stop(self: *PrivateBus) void {
+    pub fn stop(self: *PrivateBus) void {
         self.daemon.kill(testing.io);
         self.tmp.cleanup();
     }
