@@ -89,6 +89,7 @@ document.getElementById("fill").addEventListener("click", () => {
 document.getElementById("slider").addEventListener("input", (e) => { log("value", { control: "slider", value: Number(e.target.value) }); bump("valeurs"); });
 document.getElementById("dropdown").addEventListener("change", (e) => { log("value", { control: "dropdown", value: e.target.selectedIndex }); bump("valeurs"); });
 document.getElementById("textview").addEventListener("beforeinput", (e) => { if (e.data) { log("text", { control: "textview", inserted: e.data }); bump("texte"); } });
+document.getElementById("textview").addEventListener("input", (e) => log("textarea", { control: "textview", value: e.target.value }));
 const src = document.getElementById("drag-source");
 src.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "nc-drag"));
 const dst = document.getElementById("drop-target");

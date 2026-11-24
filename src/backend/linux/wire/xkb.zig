@@ -29,6 +29,8 @@ pub const Lib = struct {
     keymap_layout_get_name: *const c.xkb_keymap_layout_get_name,
     keymap_num_mods: *const c.xkb_keymap_num_mods,
     keymap_mod_get_name: *const c.xkb_keymap_mod_get_name,
+    keymap_mod_get_index: *const c.xkb_keymap_mod_get_index,
+    keymap_key_by_name: *const c.xkb_keymap_key_by_name,
     keymap_num_levels_for_key: *const c.xkb_keymap_num_levels_for_key,
     keymap_key_get_syms_by_level: *const c.xkb_keymap_key_get_syms_by_level,
     keymap_key_get_mods_for_level: *const c.xkb_keymap_key_get_mods_for_level,
@@ -92,8 +94,19 @@ pub const Keymap = struct {
     }
 
     /// The key that types `keysym` in layout `group` with the fewest
-    /// modifiers; null when the layout has none.
+    /// modifiers a key press can produce: a level that needs Lock or
+    /// NumLock (a locked modifier, toggled by its key) is skipped. Null
+    /// when the layout has none.
     pub fn find(k: Keymap, keysym: u32, group: u32) ?Stroke {
+        var locked: u32 = 0;
+        for ([_][*:0]const u8{ c.XKB_MOD_NAME_CAPS, c.XKB_MOD_NAME_NUM }) |name| {
+            const i = k.lib.keymap_mod_get_index(k.keymap, name);
+            if (i != c.XKB_MOD_INVALID and i < 32) locked |= @as(u32, 1) << @intCast(i);
+        }
+        return k.findWithout(keysym, group, locked);
+    }
+
+    fn findWithout(k: Keymap, keysym: u32, group: u32, locked: u32) ?Stroke {
         var best: ?Stroke = null;
         var best_bits: usize = std.math.maxInt(usize);
         var kc = k.lib.keymap_min_keycode(k.keymap);
@@ -109,6 +122,7 @@ pub const Keymap = struct {
                 var masks: [4]c.xkb_mod_mask_t = undefined;
                 const nm = k.lib.keymap_key_get_mods_for_level(k.keymap, kc, group, level, &masks, masks.len);
                 for (masks[0..nm]) |m| {
+                    if (m & locked != 0) continue;
                     const bits = @popCount(m);
                     if (bits < best_bits) {
                         best_bits = bits;
@@ -118,6 +132,21 @@ pub const Keymap = struct {
             }
         }
         return best;
+    }
+
+    /// The evdev keycode of the key XKB names `name` (`FK13`, `KP0`), or
+    /// null when this keymap has no such key.
+    pub fn keyByName(k: Keymap, name: [*:0]const u8) ?u32 {
+        const kc = k.lib.keymap_key_by_name(k.keymap, name);
+        if (kc < 8 or kc == c.XKB_KEYCODE_INVALID) return null;
+        return kc - 8;
+    }
+
+    /// The index of modifier `name` (Shift, Control, Mod1...), or null.
+    pub fn modIndex(k: Keymap, name: [*:0]const u8) ?u5 {
+        const i = k.lib.keymap_mod_get_index(k.keymap, name);
+        if (i == c.XKB_MOD_INVALID or i >= 32) return null;
+        return @intCast(i);
     }
 
     /// The keysym of a Unicode code point (xkb_utf32_to_keysym).
@@ -179,6 +208,13 @@ test "a keysym gives its evdev keycode and modifiers in the active layout" {
     try testing.expectEqual(@as(u32, 11), at.key);
     try testing.expectEqualStrings("Mod5", fr.modifierNames(at.mods, &names)[0]);
     try testing.expectEqualStrings("French", fr.layoutName(0));
+    // A key by its XKB name, and a modifier by its name.
+    try testing.expectEqual(@as(?u32, 183), us.keyByName("FK13")); // KEY_F13
+    try testing.expectEqual(@as(?u32, 82), us.keyByName("KP0")); // KEY_KP0
+    try testing.expect(us.keyByName("NOKEY") == null);
+    try testing.expect(us.modIndex("Shift") != null);
+    // A keypad digit needs NumLock, a locked modifier: no press gives it.
+    try testing.expect(us.find(c.XKB_KEY_KP_0, 0) == null);
 }
 
 test "a keymap text compiles, and garbage does not" {

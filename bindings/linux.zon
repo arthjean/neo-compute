@@ -62,7 +62,15 @@
             .source = "gnome_shell",
             .file = "data/dbus-interfaces/org.gnome.Shell.Extensions.xml",
             .interface = "org.gnome.Shell.Extensions",
-            .members = .{ "GetExtensionInfo", "UserExtensionsEnabled" },
+            .members = .{ "GetExtensionInfo", "UserExtensionsEnabled", "EnableExtension", "DisableExtension" },
+        },
+        // EP-024: input is refused on a locked screen (US-094, FR-59);
+        // Lock is the selftest's `locked` control. SetActive is denied.
+        .{
+            .source = "gnome_shell",
+            .file = "data/dbus-interfaces/org.gnome.ScreenSaver.xml",
+            .interface = "org.gnome.ScreenSaver",
+            .members = .{ "GetActive", "ActiveChanged", "Lock" },
         },
         .{
             .source = "dconf",
@@ -74,13 +82,13 @@
             .source = "neocompute",
             .file = "org.neocompute.Shell1.xml",
             .interface = "org.neocompute.Shell1",
-            .members = .{ "Version", "ListWindows", "Activate", "Place", "SetState", "Close", "Pointer", "Monitors", "InputStats", "ResetInputStats", "InputState", "Devices", "PhysicalInput" },
+            .members = .{ "Version", "ListWindows", "Activate", "Place", "SetState", "Close", "Pointer", "Monitors", "InputStats", "ResetInputStats", "InputState", "Devices", "PhysicalInput", "SetRearm", "SetIndicator", "Rearm", "TextInput", "CommitText", "ForwardKey" },
         },
         .{
             .source = "neocompute",
             .file = "org.neocompute.Shell1.Test.xml",
             .interface = "org.neocompute.Shell1.Test",
-            .members = .{ "SimulatePhysical", "CountEvents", "EventCounts" },
+            .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts" },
         },
         // AT-SPI (EP-023): the accessibility bus, its registry and the
         // interfaces of the elements the backend reads and acts on.

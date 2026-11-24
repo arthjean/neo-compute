@@ -439,7 +439,7 @@ pub fn displaysControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Envir
     r.ok("displays", "{s}; {s}; {s} (A30: temporary scale through DisplayConfig holds on headless gnome-shell)", .{ seen[0], seen[1], seen[2] });
 }
 
-pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.Map) void {
+pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.Map, real_session: bool) void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -452,8 +452,14 @@ pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.
     shell.resetInputStats(a, peer) catch |e| return r.fail("input-classify", "ResetInputStats: {t} {s}", .{ e, bus.errorText() });
     const seq_before = (shell.inputState(a, peer) catch |e| return r.fail("input-classify", "InputState: {t} {s}", .{ e, bus.errorText() })).seq;
     // The seat of a headless Shell: virtual devices only, none physical.
+    // Yours lists your own devices, each with its node.
     const seat = shell.devices(a, peer) catch |e| return r.fail("input-classify", "Devices: {t} {s}", .{ e, bus.errorText() });
-    for (seat) |d| if (d.physical) return r.fail("input-classify", "the headless seat lists a physical device: {s} ({s})", .{ d.name, d.node });
+    var physical_devices: u32 = 0;
+    for (seat) |d| if (d.physical) {
+        if (!real_session) return r.fail("input-classify", "the headless seat lists a physical device: {s} ({s})", .{ d.name, d.node });
+        physical_devices += 1;
+    };
+    if (real_session and physical_devices == 0) return r.fail("input-classify", "your seat lists no device with a node", .{});
     if (comptime extension.has_test_hooks) instrument.countEvents(a, peer, true) catch |e| return r.fail("input-classify", "CountEvents: {t} {s}", .{ e, bus.errorText() });
     // From the verified extension only: anyone may send a signal.
     const rule = std.fmt.allocPrint(a, "type='signal',sender='{s}',interface='{s}',member='PhysicalInput'", .{ peer.dest, shell.bus_name }) catch return;
@@ -463,9 +469,13 @@ pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.
     var inj = Injector.open(gpa, &bus, &why) orelse return r.fail("input-classify", "EI: {s}", .{why});
     var backend: Linux = .initSession(gpa, io, map);
     defer backend.deinit();
-    // The first motion after the device resumed: Mutter applies its y
-    // alone (measured: EI (200, 300) read (0, 300) for 200 ms), so the
-    // pointer is placed once before the 20 moves are measured.
+    // A fresh Shell leaves the pointer at (0, 0), against the hot corner's
+    // barriers, which Mutter applies to EI's absolute motions: a motion
+    // from there keeps one axis (EI (200, 300) read (0, 300)) and pushing
+    // into the corner opens the Overview (EP-024). The pointer first slides
+    // down the edge, then is placed before the 20 moves are measured.
+    inj.moveTo(0, 64) catch {};
+    io.sleep(.fromMilliseconds(20), .awake) catch {};
     inj.moveTo(100, 100) catch {};
     io.sleep(.fromMilliseconds(50), .awake) catch {};
     // 20 moves and 10 keys, each read back as injected.
@@ -521,7 +531,7 @@ pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.
     if (injected_switches == 0) return r.fail("input-classify", "no injected input reached the classification", .{});
     // Nothing physical was signalled.
     if (bus.waitSignal(a, dbus.ifaces.org_neocompute_Shell1.PhysicalInput, null, 100) catch null) |m| {
-        const sig = m.read(shell.Physical) catch .{ "?", "?", 0 };
+        const sig = m.read(shell.Physical) catch .{ "?", "?", 0, 0, 0, 0 };
         return r.fail("input-classify", "PhysicalInput signalled for injected input ({s}, {s})", .{ sig[0], sig[1] });
     }
     const seq_injected = (shell.inputState(a, peer) catch |e| return r.fail("input-classify", "InputState: {t}", .{e})).seq;
@@ -539,6 +549,16 @@ pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.
     }
     // P12: without test hooks this build holds no simulated gesture at all.
     if (comptime !extension.has_test_hooks) return r.ok("input-classify", "{d} injected device switches, none physical; cursor_position within {d} px; no test hooks in this build", .{ injected_switches, worst });
+    if (real_session) {
+        // P12: your Shell refuses a simulated gesture; uinput's real ones
+        // are signalled physical by kill-escape and kill-pause.
+        const t = dbus.ifaces.org_neocompute_Shell1_Test;
+        if (bus.callTyped(a, peer.dest, shell.object_path, t.SimulatePhysical, .{@as([]const u8, "pointer")}, struct {}, 1000)) |_| {
+            return r.fail("input-classify", "your session accepted a simulated gesture", .{});
+        } else |_| if (!std.mem.eql(u8, bus.errorName(), "org.freedesktop.DBus.Error.AccessDenied"))
+            return r.fail("input-classify", "SimulatePhysical: {s} {s}", .{ bus.errorName(), bus.errorText() });
+        return r.ok("input-classify", "{d} injected device switches, none physical, no PhysicalInput, sequence unchanged; {d} devices of your seat with a node; a simulated gesture refused ({s}); cursor_position within {d} px of the EI pointer", .{ injected_switches, physical_devices, bus.errorText(), worst });
+    }
     if (comptime extension.has_test_hooks) if (simulatedGestures(a, &bus, peer, seq_before)) |failure| return r.fail("input-classify", "{s}", .{failure});
     r.ok("input-classify", "{d} injected device switches, none physical, no PhysicalInput, sequence unchanged; 2 simulated gestures signalled physical, each with the next sequence; cursor_position within {d} px of the EI pointer", .{ injected_switches, worst });
 }

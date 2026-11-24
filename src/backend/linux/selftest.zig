@@ -28,6 +28,7 @@ const sock = @import("wire/sock.zig");
 const capabilities = @import("capabilities.zig");
 const atspi_selftest = @import("atspi/selftest_atspi.zig");
 const gnome = @import("gnome/selftest_gnome.zig");
+const input_selftest = @import("gnome/selftest_input.zig");
 const Linux = @import("../linux.zig").Linux;
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
@@ -106,16 +107,20 @@ fn gnomeControls(r: *Report, gpa: Allocator, io: std.Io, env: *const Environ.Map
     if (real_session) {
         r.skip("extension", "real session: neo-compute setup is yours to run", .{});
     } else if (!gnome.extensionControl(r, gpa, io, env)) {
-        for ([_][]const u8{ "windows-list", "windows-manage", "windows-focus", "input-classify" }) |name| r.skip(name, "no extension", .{});
+        for ([_][]const u8{ "windows-list", "windows-manage", "windows-focus", "input-classify", "mouse", "keyboard", "kill-mouse" }) |name| r.skip(name, "no extension", .{});
         gnome.displaysControl(r, gpa, io, env);
         return;
     }
     gnome.windowsControls(r, gpa, io, env);
     if (real_session) r.skip("displays", "real session: the display scale is yours", .{}) else gnome.displaysControl(r, gpa, io, env);
-    gnome.inputControl(r, gpa, io, env);
+    gnome.inputControl(r, gpa, io, env, real_session);
+    // EP-024: real input, its release and the kill switch.
+    input_selftest.controls(r, gpa, io, env, real_session);
     if (real_session) {
         for ([_][]const u8{ "ui", "ui-find", "ui-act", "ui-find-wait", "password-mask", "ui-hung", "ui-find-cpu", "ui-coords" }) |name| r.skip(name, "real session: the fixtures stay in test sessions", .{});
     } else atspi_selftest.controls(r, gpa, io, env);
+    // Last: the session stays locked after it.
+    input_selftest.lockedControl(r, gpa, io, env, real_session);
 }
 
 // ---------------------------------------------------------------- dbus

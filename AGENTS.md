@@ -50,7 +50,7 @@ Every change keeps these product invariants (PRD FR-07 to FR-18):
 | `zig build test -Dtest-filter=<name>` | Core tests on the fake backend, the Linux and Windows texts and their compile-time budgets, compile-time budget errors, module boundaries and OS names out of `src/core/` (`tests/imports_test.zig`), generator failure message, process lifecycle; on Windows also generated bindings, struct layouts and the PE import tables, on Linux the Linux backend's tests (the D-Bus, Wayland and EI byte tests among them), the ELF dynamic section, protogen's failure cases and determinism, and the signal, lock and XDG checks, and the launcher's tests (`tools/linux-session/session_test.zig`), which start headless `gnome` and `sway` sessions, the fixtures and Chrome in them, and create then remove `/tmp/dbus-nc-witness-test` to prove the witness; a family that is not installed is skipped. Omit the filter for the full gate |
 | `zig build cross` | The server of the other OS compiles: from Linux `neo-compute.exe`, `probe.exe` and `probe_c.exe` for x86_64-windows-gnu; from Windows the Linux server for x86_64 and aarch64 at glibc 2.28. Installed under `zig-out/cross/` |
 | `zig build session -- <famille> exec -- <commande>` | Linux: runs a command in a headless session isolated from the real one (`gnome`, `kde`, `sway`, `labwc`; `zig build session -- gnome <arguments de neo-compute>` runs the server there), then stops it. `zig-out/bin/linux-session` gives the exact code (`zig build` turns any failure into 1): the command's own, 2 when the session cannot start, 3 when the witness found a difference in the real session, 77 when a binary of the family is missing. `linux-session start <famille>` prints an id and keeps the session, `exec <id> -- <commande>` runs in it on the caller's standard streams, `stop <id>` ends it; `cycles <famille> <n>` runs n sessions in a row |
-| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2 |
+| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2; and the input controls of EP-024 (`mouse`, `mouse-bounds`, `cursor`, `a29`, `mouse-buttons`, `drag`, `hover`, `scroll`, `session-closed`, `keyboard`, `type`, `type-unicode`, `type-toolkits`, `release-*`, `kill-*`, `indicator`, `extension-lost`, then `locked` last), which open a full-screen canvas and the fixture, the Qt fixture (`qt_fixture.py`, PySide6), KWrite on a file in the session's runtime folder and Chrome, open the overview once, start servers of this binary, switch the layout to `fr` and back, disable and enable the extension, and leave the session locked; an absent Qt, KWrite or Chrome is skipped and named |
 | `zig build bench -- --check bench/baseline-linux.json` | Linux: `transport` and `diff` against their Linux references. A baseline of another OS (`os` key; none means Windows) is refused before any scenario runs, and a scenario of the baseline that does not run fails the gate |
 | `zig build bench -- --check bench/baseline.json` | ReleaseFast p95 and p50 within 110 % of the baseline and under the absolute budgets in `src/core/bench.zig`. A p95 above 110 % still passes under the limit of its own noise (`fence`: Q3 + 1.5 IQR of the p95 of the five baseline passes, `passes_p95_us`), printed when it applies. The taskbar scenarios (`snapshot`, `ui_tree`) are provider-relative: a UIA stage above its reference passes within 110 % of `probe_c ... full` run around the series (decision 0010). `bg-act` and `bg-settle` run the background mode behind the decoy; `bg-settle` is budgeted on its `settle` stage, which every other scenario only reports; `bg-capture` is `screenshot` of a 2560x1440 test window entirely under a decoy larger than the display (US-061, < 60 ms p95) |
 | `zig build run -- selftest` | Capture, mouse, keyboard, UIA and DPI against a window the test creates. `-- selftest --capture gdi` runs it with every capture through the GDI fallback (US-032) and skips the DXGI-only checks |
@@ -158,6 +158,10 @@ cursor by 6 px once. Run them one at a time.
   watches: the server stops as at the end of stdin.
 - Linux transports (EP-021): D-Bus, Wayland and EI are native Zig on the
   sockets (`src/backend/linux/wire/`); no libdbus, libwayland or libei.
+  A repository file protogen reads (the extension's XML, the recorded
+  introspections) is listed in `local_protocol_files` in `build.zig`:
+  a directory argument is tracked by its path alone, so an edited file
+  not listed there keeps its old generated code.
   `tools/protogen` generates the `protocols` module from the XML of the
   packages pinned lazily in `build.zig.zon`, limited to what
   `bindings/linux.zon` lists (a Wayland or EI interface whole, a D-Bus
@@ -215,6 +219,57 @@ cursor by 6 px once. Run them one at a time.
   searches the bytes of such a server. A test that runs the Linux server
   as a process gives it no session bus (`testEnv` in `tests/process_test.zig`):
   the host's would be detected.
+- GNOME input (EP-024, `gnome/input.zig`, `gnome/killswitch.zig`). Real
+  input goes out only while the kill switch's thread is subscribed to the
+  verified extension (FR-53); it opens a RemoteDesktop session and its EI
+  context at the first action, primes it (a motion where the pointer is,
+  then F15, which GTK reads as `Launch6`) and resolves every key through
+  the keymap the EI keyboard publishes, never `SetKeymap` (it crashes
+  Mutter, and protogen denies it). Mutter applies GNOME's pointer barriers
+  to EI's absolute motions: from a display's top-left corner a motion
+  keeps one axis and pushing into the hot corner opens the Overview, so
+  the first motion of an action without a held button is read back and
+  sent again, and leaves a corner by sliding down its edge first
+  (`sendChecked` in `linux.zig`). A display change replaces the EI
+  devices: a new session opens when nothing is held. A session Mutter
+  closes during an action ends that action (`closed_epoch`), the next one
+  opens a new session. The re-arm shortcut is a grab of the extension
+  (`grab_accelerator`, shared by every server that asks for the same
+  one; GNOME default Ctrl+Alt+Shift+N, Ctrl+Alt+Shift+R being the screen
+  recorder) and re-arms only for a device with a node. Mutter signals
+  `last-device-changed` from an idle, after the event's own handlers
+  (`accelerator-activated` among them), and with no event time: a uinput
+  chord written at once re-arms before its device switch is signalled,
+  which then trips the next action, so `--real-session` presses keys
+  30 ms apart, as a hand does. libinput accelerates a uinput motion
+  (9 units moved 3 logical px on Arthur's session): judge a physical
+  motion by the pointer it moved, never by its units. `KillSwitch.last_trip`
+  names what tripped. Any physical key
+  during an action pauses; the pointer pauses past 8 px from the
+  injected positions before the gesture's time. A tool sends its events
+  in several backend calls: `Input` checks the request's cancel flag, the
+  lock and the subscription under its lock before each event (`halted`),
+  never only at the tool's start. A unicast signal bypasses match rules:
+  each kill switch handler checks its sender, and a failed connection
+  disarms, releases and pauses before it reconnects. Locking switches the
+  Shell to its `unlock-dialog` mode, which disables the extension: the
+  server releases, pauses, and answers the lock's text while
+  `org.gnome.Shell.ScreenShield` (the Shell's own name; `org.gnome.ScreenSaver`
+  is a bus-activated proxy a test session lacks) reports it active. A
+  server stopped by SIGSTOP keeps its keys and buttons held: Mutter has
+  no timer, and only the death of its connection releases them. The
+  fixtures started from a terminal live in its cgroup, so the built-in
+  policy puts them in `click`: the input selftest grants `python3`, `chrome` and `kwrite` `full`.
+  Text the layout lacks (US-092, 0014 D9 amended) goes, for the whole
+  `type` call, through the Shell's input method: `CommitText` per
+  character, Return and Tab by `ForwardKey`, never an EI key, which
+  IBus hands on after the commits that follow it. Each reply waits for
+  Mutter's text-input `done` (a client keeps one commit per done), and
+  `ForwardKey`'s for the client's new surrounding text or focus (Qt
+  queues a key but applies a commit at once), 150 ms at most. Committed
+  "\n" and "\t" are not keys: they land raw in a one-line field or
+  vanish (Chrome, KWrite). The Shell's own UI (overview, menus) and a
+  focus without a text-input field are refused before anything goes out.
 - AT-SPI (EP-023, `src/backend/linux/atspi/`). `access.zig` owns a
   connection to the accessibility bus (`org.a11y.Bus.GetAddress`) and
   `events.zig` a second one whose thread counts each application's events

@@ -5,8 +5,15 @@ Run with `python3 -I` inside a test session (tools/linux-session). It opens
 JSON line each, to the file NC_FIXTURE_LOG names, so a selftest proves the
 real effect of an action rather than the call that asked for it.
 
-  gtk_fixture.py [--fullscreen] [--app-id ID]
+  gtk_fixture.py [--fullscreen] [--app-id ID] [--steal-focus-after N]
   gtk_fixture.py --role decoy [--fullscreen] [--app-id ID]
+  gtk_fixture.py --role canvas [--fullscreen] [--app-id ID]
+
+The canvas role is one drawing area filling the window, which logs its
+pointer motions, clicks and releases in its own coordinates (EP-024).
+With --steal-focus-after N, the text view gives the keyboard focus to the
+button "Valider" as soon as it has received N insertions, and logs
+"focus-stolen": a text whose field goes away midway (US-092).
 
 Each line holds "t" (Unix time, seconds), "mono_ns" (CLOCK_MONOTONIC, the
 clock of the selftests) and "event". Once its window has settled, and again
@@ -86,6 +93,9 @@ class Fixture:
         if args.role == "decoy":
             self.window.set_title("Leurre neo-compute")
             self.build_decoy()
+        elif args.role == "canvas":
+            self.window.set_title("Canevas neo-compute")
+            self.build_canvas()
         else:
             self.window.set_title("Fixture neo-compute")
             self.build_main()
@@ -96,10 +106,11 @@ class Fixture:
         keys.connect("key-pressed", self.on_key, True)
         keys.connect("key-released", self.on_key, False)
         self.window.add_controller(keys)
-        if args.role != "decoy":
+        if args.role == "main":
             click = Gtk.GestureClick(button=0)
             click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             click.connect("pressed", self.on_click)
+            click.connect("released", self.on_release)
             self.window.add_controller(click)
             scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
             scroll.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -122,6 +133,23 @@ class Fixture:
         label.set_hexpand(True)
         label.set_vexpand(True)
         self.window.set_child(label)
+
+    def build_canvas(self):
+        canvas = self.named(Gtk.DrawingArea(), "canvas")
+        canvas.set_hexpand(True)
+        canvas.set_vexpand(True)
+        canvas.set_draw_func(lambda _a, cr, w, h: (cr.set_source_rgb(0.95, 0.95, 0.9), cr.paint()))
+        pointer = Gtk.EventControllerMotion()
+        pointer.connect("motion", lambda _c, x, y: self.log.write("pointer", control="canvas", x=x, y=y))
+        canvas.add_controller(pointer)
+        click = Gtk.GestureClick(button=0)
+        click.connect("pressed", lambda g, n, x, y: self.log.write("click", control="canvas", button=g.get_current_button(), n_press=n, x=x, y=y))
+        click.connect("released", lambda g, n, x, y: self.log.write("release", control="canvas", button=g.get_current_button(), x=x, y=y))
+        canvas.add_controller(click)
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
+        scroll.connect("scroll", self.on_scroll)
+        canvas.add_controller(scroll)
+        self.window.set_child(canvas)
 
     def build_main(self):
         grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
@@ -173,7 +201,16 @@ class Fixture:
         add("Liste déroulante", dropdown)
 
         text = Gtk.TextView()
-        text.get_buffer().connect("insert-text", lambda _b, _it, s, _n: self.log.write("text", control="textview", inserted=s))
+        self.inserts = 0
+
+        def inserted(_b, _it, s, _n):
+            self.log.write("text", control="textview", inserted=s)
+            self.inserts += 1
+            if self.args.steal_after and self.inserts == self.args.steal_after:
+                self.controls["button"].grab_focus()
+                self.log.write("focus-stolen", control="textview", after=self.inserts)
+
+        text.get_buffer().connect("insert-text", inserted)
         frame = self.named(Gtk.ScrolledWindow(min_content_height=80), "textview")
         frame.set_child(text)
         add("Zone de texte", frame, named=text)
@@ -252,7 +289,12 @@ class Fixture:
 
     def on_click(self, gesture, n_press, x, y):
         picked = self.window.pick(x, y, Gtk.PickFlags.DEFAULT)
-        self.log.write("click", button=gesture.get_current_button(), n_press=n_press, x=x, y=y, control=name_of(picked))
+        # sx, sy: surface coordinates, those of the layout's rectangles.
+        ox, oy = self.window.get_surface_transform()
+        self.log.write("click", button=gesture.get_current_button(), n_press=n_press, x=x, y=y, sx=x + ox, sy=y + oy, control=name_of(picked))
+
+    def on_release(self, gesture, n_press, x, y):
+        self.log.write("release", button=gesture.get_current_button(), n_press=n_press, x=x, y=y)
 
     def on_scroll(self, _controller, dx, dy):
         self.log.write("wheel", dx=dx, dy=dy)
@@ -302,6 +344,7 @@ class Args:
         self.role = "main"
         self.fullscreen = False
         self.app_id = "org.neocompute.Fixture"
+        self.steal_after = 0
         i = 0
         while i < len(argv):
             a = argv[i]
@@ -311,15 +354,20 @@ class Args:
             elif a == "--app-id" and i + 1 < len(argv):
                 self.app_id = argv[i + 1]
                 i += 1
+            elif a == "--steal-focus-after" and i + 1 < len(argv):
+                self.steal_after = int(argv[i + 1])
+                i += 1
             elif a == "--fullscreen":
                 self.fullscreen = True
             else:
                 raise SystemExit(f"argument inconnu : {a}\n" + __doc__)
             i += 1
-        if self.role not in ("main", "decoy"):
-            raise SystemExit("--role attend main ou decoy")
+        if self.role not in ("main", "decoy", "canvas"):
+            raise SystemExit("--role attend main, decoy ou canvas")
         if self.role == "decoy" and self.app_id == "org.neocompute.Fixture":
             self.app_id = "org.neocompute.Decoy"
+        if self.role == "canvas" and self.app_id == "org.neocompute.Fixture":
+            self.app_id = "org.neocompute.Canvas"
 
 
 def on_signal(number, callback):

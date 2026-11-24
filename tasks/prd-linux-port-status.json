@@ -49,10 +49,10 @@
     {
       "id": "EP-024",
       "title": "GNOME : souris et clavier réels (D14)",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 5,
-      "stories_done": 0
+      "stories_done": 5
     },
     {
       "id": "EP-025",
@@ -467,7 +467,7 @@
       "id": "US-090",
       "title": "Pointeur réel par EI",
       "epic": "EP-024",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
@@ -478,59 +478,58 @@
         "US-084",
         "US-085"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-24",
+      "reviewed_at": "2026-11-24"
     },
     {
       "id": "US-091",
       "title": "Clavier réel : touches, combinaisons et texte de la disposition",
       "epic": "EP-024",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
         "US-090"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-24",
+      "reviewed_at": "2026-11-24"
     },
     {
       "id": "US-092",
       "title": "Sonde A26 et saisie hors disposition",
       "epic": "EP-024",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
-        "US-091",
-        "US-098"
+        "US-091"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-24",
+      "reviewed_at": "2026-11-24"
     },
     {
       "id": "US-093",
       "title": "Relâchement des entrées tenues sous GNOME",
       "epic": "EP-024",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "S",
       "blocked_by": [
         "US-072",
         "US-090"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-24",
+      "reviewed_at": "2026-11-24"
     },
     {
       "id": "US-094",
       "title": "Kill switch, pause, indicateur et verrouillage sous GNOME",
       "epic": "EP-024",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
@@ -538,9 +537,9 @@
         "US-083",
         "US-093"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-22",
+      "completed_at": "2026-11-24",
+      "reviewed_at": "2026-11-24"
     },
     {
       "id": "US-095",
@@ -566,6 +565,7 @@
       "blocked_by": [
         "US-085",
         "US-089",
+        "US-094",
         "US-095"
       ],
       "started_at": null,

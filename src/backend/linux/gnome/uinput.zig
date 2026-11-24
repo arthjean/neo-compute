@@ -81,6 +81,12 @@ pub const Device = struct {
         try d.sync();
     }
 
+    /// Presses or releases key `code` (evdev) on the keyboard device.
+    pub fn key(d: *Device, code: u32, pressed: bool) Error!void {
+        try d.emit(c.EV_KEY, @intCast(code), @intFromBool(pressed));
+        try d.sync();
+    }
+
     /// Presses and releases F15 on the keyboard device.
     pub fn tapF15(d: *Device) Error!void {
         try d.emit(c.EV_KEY, c.KEY_F15, 1);

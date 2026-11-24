@@ -1,6 +1,6 @@
 # 0014 : choix structurants du portage Linux
 
-- Statut : décidé, avant le PRD du portage ; amendé le 2026-11-20 (P1 à P12)
+- Statut : décidé, avant le PRD du portage ; amendé le 2026-11-20 (P1 à P12) et le 2026-11-22 (D9, renvoi d'un critère de US-094)
 - Date : 2026-11-20
 - Source : audit `docs/research/2026-11-20-audit-portage-linux.md`, section 14. Arthur a validé les treize recommandations et ajouté une exigence (D14).
 
@@ -55,9 +55,11 @@ Absent de `tools/list` sous Linux. Il ne fait pas partie des 17 outils de `compu
 
 ## D9. Saisie des caractères absents de la disposition (GNOME)
 
+Amendé le 2026-11-22 (« Amendement du 2026-11-22 » ci-dessous). Texte d'origine : la saisie Unicode d'IBus (Ctrl+Maj+U) si elle couvre GTK, Qt et Chrome, sinon le presse-papiers de la session RemoteDesktop, sauvegardé puis restauré.
+
 - Aucun caractère n'est perdu en silence. Chaque caractère est vérifié contre la disposition que publie le clavier EI avant l'envoi ; Mutter abandonne sans erreur un keysym absent (audit 4.1).
-- La saisie Unicode d'IBus (Ctrl+Maj+U) est à sonder sur une vraie session. Si elle couvre GTK, Qt et Chrome, elle sert de voie sans effet de bord.
-- Sinon, le presse-papiers de la session RemoteDesktop, en sauvegardant puis restaurant tous les formats du presse-papiers de l'utilisateur.
+- Un texte que la disposition couvre part par ses touches. Un texte auquel elle manque un caractère part en entier par la méthode de saisie de GNOME Shell, comme IBus remet un caractère composé : `commit` pour le texte, `forward_key` pour Entrée et Tab. Ni Ctrl+Maj+U, ni le presse-papiers.
+- Sans champ de texte Wayland qui a le focus de saisie, ou quand l'interface du Shell a le focus, rien n'est envoyé et l'outil le dit. Une application X11 sous Xwayland reçoit seulement les caractères de la disposition.
 - `RemoteDesktop.SetKeymap` n'est jamais appelé : il fait planter Mutter 51.1 (audit 4.1).
 
 ## D10. Capture sous GNOME
@@ -182,6 +184,24 @@ Ce que l'audit a mesuré et ce que l'implémentation doit respecter :
 - `SimulatePhysical` (extension) et `--physical-input simulated` (serveur) n'existent que dans un build `-Dtest-hooks=true` : vrai pour `zig build`, les selftests et le bench, faux pour `zig build release`. Les archives livrées ne contiennent pas ce code, ce que vérifie une recherche dans leurs octets.
 - Dans un build de test, ils ne sont acceptés que dans un banc : `NC_SESSION` posé et `XDG_RUNTIME_DIR` sous `/run/user/<uid>/nc-`. Ils remplacent alors la source physique du kill switch, que les bancs sans écran n'ont pas.
 
+## Amendement du 2026-11-22
+
+- Source : sondes A26 et A26 bis d'EP-024 (« Mesures d'EP-024 »). Arthur a validé le 2026-11-22 les deux recommandations (« Ok vas-y »).
+
+### D9 : la méthode de saisie de GNOME Shell
+
+- A26 est infirmée : KTextEditor (KWrite, Kate) insère chaque caractère composé par Ctrl+Maj+U avant le précédent, et GTK 4 a perdu un caractère sur 4 séquences sur 77. A26 bis est validée dans GTK 4, Qt 6, KTextEditor, Chrome et foot.
+- La voie retenue ne dépend ni du moteur IBus de l'utilisateur ni de son presse-papiers, n'écrase aucune sélection et ne laisse rien dans un historique de presse-papiers. Elle remplace les deux voies d'origine de D9 ; US-092 ne dépend plus de US-098.
+- Un même appel ne mêle jamais touches EI et méthode de saisie. Mutter 51.1 passe chaque touche EI par IBus, de façon asynchrone (`process_key_event_async` dans `js/misc/inputMethod.js`), alors que `commit` et `forward_key` entrent tout de suite dans la file d'événements de Clutter (`clutter_input_method_put_im_event`, `clutter_event_put`). Un caractère validé pourrait donc doubler une touche envoyée avant lui.
+- Mutter envoie le `commit_string` de text-input-v3 dès l'événement, puis le `done` depuis une source idle de priorité `CLUTTER_PRIORITY_EVENTS + 1` (`meta_wayland_text_input_focus_defer_done`). Un client applique un seul `commit_string` par `done`, si bien que deux envois avant un même `done` n'en laissent qu'un. L'extension ne répond donc qu'après une source idle de priorité `G_PRIORITY_DEFAULT_IDLE`, qui passe après ce `done`. Source : Mutter 51.1, `src/wayland/meta-wayland-text-input.c` et `clutter/clutter/clutter-input-method.c`.
+- Entrée et Tab restent des touches, relayées par `forward_key`. Envoyés en `commit` (« \n », « \t »), ils entrent tels quels dans un champ d'une ligne GTK et dans un `QLineEdit`, et se perdent dans un `<textarea>` de Chrome et dans KWrite (5 essais par champ). En touches, chaque champ réagit comme à une touche : retour à la ligne dans une zone de texte, activation d'un champ d'une ligne, Tab qui passe au contrôle suivant, comme sous Windows.
+- Qt met une touche reçue en file pour un tour suivant de sa boucle, mais applique un `commit` à sa lecture : dans le selftest, un retour à la ligne est arrivé après les deux caractères qui le suivaient (« c中\n文d »). `ForwardKey` ne répond donc qu'une fois le client passé à un nouvel état : son texte autour du curseur (`getSurroundingText()`, méthode publique de la méthode de saisie du Shell) ou son focus a changé, 150 ms au plus pour un champ qui ne rapporte ni l'un ni l'autre (une activation sans texte). Ensuite, 20 textes de 6 lignes sur 20 sont exacts dans un `QPlainTextEdit`, en 56 ms par appel au médian. GTK 4 ne rapporte pas de nouveau texte autour du curseur après ces touches (6 sur 6 sans réponse dans le selftest) : chacune y coûte les 150 ms, et l'ordre tient, car GTK traite touches et `commit` dans l'ordre de leur arrivée (contrôle `type-unicode`).
+- Le type du champ (`_purpose`, champ privé) n'est pas lu : l'audit ne garde que la longueur du texte tapé (`text_len`), quel que soit le champ.
+
+### US-094 : le libellé absent des captures
+
+- Le critère « le libellé est absent de toute image rendue par `screenshot` et `zoom` » ne peut se prouver sans la capture, qu'apporte US-096. Il y passe tel quel, avec le contrôle `capture-no-label`, et US-096 dépend de US-094. Le contrôle `capture-no-indicator` d'EP-025 porte sur l'indicateur de partage d'écran de GNOME, non sur ce libellé : il ne le prouvait pas.
+
 ## Mesures d'EP-022 (2026-11-20)
 
 Mesurées dans la session `gnome` du lanceur (gnome-shell 51.1 sans écran, `zig build session -- gnome selftest`).
@@ -246,3 +266,124 @@ Mesurées dans la session `gnome` du lanceur (gnome-shell 51.1 sans écran, GTK 
 - Le champ mot de passe GTK 4 a les actions `activate` et `peek` ; `invoke` prend `activate`, et l'icône « Show Text » du champ répond le refus de Peek.
 - Revue d'EP-023 : GTK 4 met à jour les rectangles de ses éléments à la trame suivante. Sous charge (moyenne de charge 13), une ligne lue juste après le dernier incrément d'un défilement paraissait encore hors vue, et `scroll_into_view` concluait « au bout de sa course » (1 passe sur 2) : l'élément est relu après l'attente finale.
 - Revue d'EP-023 : une lecture coupée par ses bornes (6 000 éléments, 64 niveaux) est marquée tronquée, et la recherche des champs mot de passe d'un tel arbre échoue : un champ au-delà n'aurait pas été masqué. Le texte d'un élément situé sous un champ mot de passe n'est jamais demandé, et seuls le focus, l'écriture et le défilement atteignent un tel élément : toute autre action répond le refus de Peek.
+
+## Mesures d'EP-024 (2026-11-22)
+
+Mesurées dans la session `gnome` du lanceur (gnome-shell 51.1 sans écran, fixture GTK 4, `zig build session -- gnome selftest`, 41 contrôles sur 41 `ok`), puis sur la session réelle d'Arthur (voir « Passe sur la session réelle », à la fin).
+
+### A29 : unités de la région absolue EI
+
+- Verdict : **validée**. Un clic à la coordonnée de capture d'un point du canevas plein écran arrive à 0,00 px logique de ce point aux échelles 1, 1,5 et 2 (contrôle `a29`, 5 points par échelle). La région absolue de Mutter est en coordonnées logiques : le backend convertit les pixels physiques du cœur par la disposition de `DisplayConfig` (`Layout.toLogical`).
+- `cursor_position` rend le point visé à 0 px après chacun de 10 `mouse_move`, aux trois échelles (contrôle `cursor`).
+
+### A30 : verrouillage avec le faux GDM
+
+- Verdict : **validée, avec deux constats**. `org.gnome.ScreenSaver.Lock` verrouille gnome-shell sans écran et `GetActive` passe à `true` (contrôle `locked`).
+- Le nom `org.gnome.ScreenSaver` n'est qu'un proxy activé par le bus (`/usr/share/gnome-shell/org.gnome.ScreenSaver`), absent du bus d'une session de test. Le Shell sert lui-même l'interface `org.gnome.ScreenSaver` sous son nom `org.gnome.Shell.ScreenShield` (`shellDBus.js`). Le serveur l'appelle et n'accepte `ActiveChanged` que de ce nom : n'importe quel processus peut émettre un signal.
+- Verrouiller fait passer le Shell en mode `unlock-dialog`, qui désactive toute extension sans `session-modes`. Le kill switch voit donc l'extension disparaître (P1) : il relâche Maj tenu par `hold_key` en 14 à 16 ms (budget 50 ms), et se met en pause. Les outils d'entrée et `screenshot` répondent le message de session inactive, rien n'atteint la fixture. Après le déverrouillage, l'extension revient, mais le serveur reste en pause jusqu'au raccourci physique.
+- Le verrouillage vide le presse-papiers (`screenShield.js`, `lock()`), comportement de GNOME. L'écran verrouillé prend le focus clavier : la fixture ne voit pas le relâchement, mesuré à sa sortie (état EI du serveur).
+- `_getLoginSession` échoue sur ce banc, sans logind factice pour `gnome`, mais le verrouillage n'en dépend pas. Le contrôle passe en dernier : seul un mot de passe ou logind déverrouille, et `SetActive` est refusé (FR-61).
+
+### Amorçage, barrières et sessions
+
+- Amorçage d'une session neuve : un mouvement là où est déjà le pointeur, puis F15 (KEY_F15, 185), car la première touche d'une session est perdue. GTK lit F15 comme `Launch6` (XF86Launch6). Les 20 premières touches de 20 sessions neuves arrivent (contrôle `keyboard`).
+- Correction d'une mesure d'EP-022 : « le premier mouvement d'un périphérique n'applique que son y » vient en fait des barrières du coin actif. Mutter applique les barrières de pointeur de GNOME aux mouvements absolus EI. Un Shell neuf laisse le pointeur en (0, 0), contre les deux barrières du coin. Depuis là, un mouvement garde un axe : (192, 135) lu (0, 135), puis (192, 0) après un détour d'un pixel. Pousser dans le coin ouvre la vue d'ensemble, qui prend le focus et reçoit les clics suivants.
+- Conséquence dans le backend : le premier mouvement d'une action sans bouton tenu part seul, il est relu par l'extension et renvoyé une fois s'il s'est arrêté avant (`sendChecked`). Depuis le coin haut gauche d'un écran, il glisse d'abord de 64 px le long du bord, qui ne croise aucune barrière. Le contrôle `input-classify` d'EP-022 sort du coin de la même façon.
+- Un changement d'écrans (échelle) fait remplacer par Mutter les périphériques EI. Sans rien de tenu, le backend ouvre une nouvelle session. Avec une touche ou un bouton tenu, l'action répond « Session d'entrée fermée par GNOME : relance l'action. ».
+- Une session que Mutter ferme pendant une action termine cette action par ce message, sans en rouvrir une sous elle (le compteur d'actions de `Control`). L'action suivante ouvre une nouvelle session (contrôle `session-closed`).
+- Glisser-déposer GTK 4 : relâché juste après le dernier des 8 mouvements, `left_click_drag` n'a rien déposé dans 10 cas sur 20. Le passage unique du contrôle `drag` l'avait caché ; il a échoué une fois dans le selftest complet. Par les outils bas niveau, 4 sur 12 sans pause ; avec une pause au point d'arrivée avant le relâchement, 20 sur 20 à 10, 25 et 50 ms et 12 sur 12 à 100 ms. Un mouvement de plus au point d'arrivée sans pause ne change rien (3 sur 12) : le glisser que Mutter démarre doit atteindre la cible avant que le bouton remonte. Le backend Linux déclare donc `drag_dwell_ns` (50 ms) que `drag` du core attend avant le relâchement ; un backend qui ne le déclare pas (Windows) relâche toujours aussitôt. Après correction, 20 sur 20 par l'outil, et le contrôle `drag` en exige 10 sur 10.
+
+### Raccourci de réarmement (correction technique de US-094)
+
+- Le PRD demande `Main.wm.addKeybinding`, qui exige un schéma GSettings compilé dans l'extension et une clé de réglage : le serveur n'écrit aucun réglage (FR-54). L'extension prend donc le raccourci par `global.display.grab_accelerator`, puis `Main.wm.allowKeybinding` dans tous les modes. Le signal `accelerator-activated` donne le périphérique : seul un périphérique à nœud (`/dev/input/eventN`) réarme. Un appui injecté par EI atteint la saisie de Mutter et n'est que compté (contrôle `kill-pause`).
+- Mutter ne saisit un raccourci qu'une fois : l'extension partage sa saisie entre tous les serveurs qui demandent le même, et la rend quand le dernier s'en va.
+- Défaut sous GNOME : Ctrl+Alt+Shift+N, car Ctrl+Alt+Shift+R est `show-screen-recording-ui` de GNOME (réponse d'Arthur, 2026-11-22). `--rearm-key` en choisit un autre ; le serveur le dit sur stderr si GNOME refuse la saisie.
+
+### Kill switch
+
+- Toute touche physique pendant une action met en pause (réponse d'Arthur, 2026-11-22). Le pointeur met en pause au-delà de 8 px (distance euclidienne, comme `hooks.zig` sous Windows) des positions injectées avant l'heure du geste : chaque `PhysicalInput` porte désormais son heure et sa position.
+- Mesures : 9 px pendant `left_click_drag`, pause en 0,52 ms (budget 100 ms) ; 8 px, l'action continue. Échap physique pendant `type` de 200 caractères, pause en 0,40 ms après 27 caractères.
+- Une séquence `InputState` plus haute que le dernier signal reçu, vue deux fois de suite pendant une action, met aussi en pause : un signal perdu ne laisse pas passer un geste.
+- Perte de l'extension (`DisableExtension` pendant `hold_key`) : relâchement en 12 à 16 ms, pause, message de P1 ; pause maintenue après son retour jusqu'au raccourci physique.
+- Libellé : `St.Label` dans `uiGroup`, `reactive: false`, `can_focus: false`, en haut au centre de l'écran principal. Un clic sur son centre atteint le canevas plein écran dessous (contrôle `indicator`). Son absence des captures attend la capture d'EP-025 (`capture-no-label`, US-096).
+
+### Relâchement (US-093)
+
+- Maj tenu par `hold_key`, relâché après la fin de stdin en 8,4 ms, SIGINT 8,3 ms, SIGTERM 8,2 ms, annulation 8,3 ms, par le serveur via EI. Après SIGKILL, Mutter relâche en 1,1 à 3,3 ms quand la connexion du serveur meurt. Après une erreur d'outil, le bouton tenu par `left_mouse_down` est relâché 0,7 ms après le début de l'appel.
+- Limite : un serveur figé par SIGSTOP garde ses touches, car Mutter n'a pas de minuterie (documenté dans AGENTS.md).
+
+### Politique et fixtures
+
+- Un processus lancé depuis un terminal vit dans le scope cgroup de ce terminal (`app-gnome-paneflow-6566.scope`). Les noms de la politique (D8) le comptent alors comme le terminal : la fixture Python lancée par le lanceur depuis Paneflow est en `click`. Le selftest d'entrée accorde `full` à `python3` par politique, comme le ferait `policy.json`. Sur la session réelle, une application lancée depuis un terminal hérite du niveau du terminal.
+
+### A26 : saisie Unicode d'IBus par Ctrl+Maj+U
+
+Sonde exploratoire (2026-11-22, réponse d'Arthur « Ok vas-y ») dans la session `gnome` du lanceur. Le Shell de la session lance lui-même un `ibus-daemon --panel disable` privé, dont la socket est sous le HOME de la session. Le serveur tape « é ü 😀 中文 » : pour chaque caractère hors ASCII, `key` envoie `ctrl+shift+u`, les chiffres hexadécimaux, puis `space` ; l'espace ASCII est une touche. Le texte reçu est lu dans le journal de la fixture GTK 4 (zone de texte), dans le fichier enregistré par KWrite, dans le journal d'une fixture PySide6, et dans le journal de la page Chrome (champ texte).
+
+- **GTK 4 : validée, avec une course rare.** 73 séquences sur 77 exactes. Les 4 échecs ont la même forme, `ééfc  😀 中文` : la deuxième composition est perdue et le premier caractère répété. Ils tombent sur la première séquence après une prise de focus, avec 50 ms entre les touches. Avec 50 ms d'attente après chaque caractère composé, 30 sur 30 exactes, dont 6 premières séquences sur 6 fixtures neuves.
+- **Qt 6 (widgets) : validée.** `QLineEdit` et `QPlainTextEdit` de PySide6 6.11 reçoivent le texte exact, 6 fois sur 6.
+- **KWrite (KTextEditor 6.32, Qt 6) : infirmée.** Chaque caractère composé arrive juste, mais KTextEditor insère chaque texte validé avant le précédent et après les touches ASCII qui suivent : `\n\n\n         文中😀üé…`. Le résultat est identique avec 1 s entre chaque caractère : c'est structurel, pas une question de délai. Le défaut est dans KTextEditor, pas dans Qt.
+- **Chrome (options par défaut, Wayland) : validée.** 3 séquences sur 3 exactes dans le champ texte de la page.
+- **Verdict au sens de US-092 : A26 infirmée pour KWrite.** Le PRD prévoit alors que `type` passe par le presse-papiers de la session RemoteDesktop : US-092 reste bloquée par US-098. Question pour Arthur : traiter KTextEditor (KWrite, Kate, KDevelop) comme une exception de la voie IBus, que le presse-papiers couvrira, ou garder la voie du presse-papiers pour tous.
+- La sonde est un pilote Python hors du dépôt, qui parle au serveur en JSON-RPC. Elle n'est pas encore une commande `neo-compute`.
+
+### A26 bis : texte validé par la méthode de saisie du Shell
+
+Sonde exploratoire (2026-11-22, réponse d'Arthur « Ok vas-y »), dans la session `gnome` du lanceur. Au bout de la chaîne d'IBus, GNOME Shell valide un caractère composé par `Main.inputMethod.commit(texte)` (`js/misc/inputMethod.js`), que Mutter remet au client qui a le focus par `text-input-v3` (`commit_string`). La sonde appelait ce même `commit` depuis un point d'accroche de test de l'extension. Depuis la décision, ce sont les méthodes `TextInput`, `CommitText` et `ForwardKey` de `org.neocompute.Shell1`, et le point d'accroche de la sonde est retiré.
+
+Par client, trois cas répétés trois fois : « é ü 😀 中文 » en un envoi, un envoi par caractère (l'espace ASCII par `key`), et l'alternance `a`, « é », `b`, « ü 😀 », `c`, « 中文 », `d`, avec les lettres ASCII envoyées par `key`.
+
+- **GTK 4, Qt 6 (`QLineEdit`, `QPlainTextEdit`), KWrite, Chrome (options par défaut) : validée, 9 sur 9 pour chacun.** KWrite, qui inversait l'ordre par Ctrl+Maj+U (A26), reçoit le texte exact : son défaut porte sur la composition, pas sur le texte validé. Les appels de la sonde étaient espacés de plusieurs millisecondes ; le code de Mutter montre que, sans cet espace, touches EI et `commit` ne gardent pas leur ordre, d'où la règle d'un seul canal par appel (amendement du 2026-11-22).
+- **Terminal (foot) : validée.** Le texte arrive exact.
+- **Détection du champ : validée.** Un bouton qui a le focus, ou une toile sans méthode de saisie, laisse `currentFocus` nul : rien n'est envoyé. La recherche de la vue d'ensemble prend aussi ce focus : l'extension refuse quand le Shell a le focus clavier ou un mode modal.
+- **Non mesuré :** une appli XWayland. La session `gnome` du lanceur tourne sans Xwayland (`--no-x11`). Une application X11 n'a pas ce focus : elle reçoit le refus de l'outil.
+
+Mesures de la voie implémentée (contrôles `type-unicode` et `type-toolkits` du selftest GNOME, puis exploration par le serveur) :
+
+- « é ü 😀 中文 », « aé b😀\nc中文\td » (Entrée et Tab par `ForwardKey`) et 50 alternances de « a » et « é » sont exacts dans GTK 4. AT-SPI relit le champ. `key x`, `type é` puis `type y`, enchaînés sans pause, arrivent dans l'ordre 10 fois sur 10.
+- Un champ qui perd le focus après 1, 3 ou 7 insertions (fixture `--steal-focus-after`) : l'outil répond « Saisie interrompue après <n> caractère(s) », et <n> est exactement ce que le champ a reçu, 5 fois sur 5 à l'exploration.
+- Refus avant tout envoi sur un bouton et dans la vue d'ensemble, avec les textes du PRD.
+
+### Bench
+
+- `transport.serialize` passait de 4,9 à 6,2 µs avec du code ajouté ailleurs dans le binaire, à code mesuré identique (tailles de symboles égales, comparaison alternée avec une copie de `HEAD`). Seule l'adresse de `Transport.step`, où le dispatcher est inliné, changeait (décalée de 16 octets au lieu d'alignée sur 64). `step` est alignée sur une ligne de cache : 5,1 µs, dans la limite de 110 %.
+
+### Passe sur la session réelle (US-094, 2026-11-24)
+
+`neo-compute selftest --real-session` sur la session d'Arthur (Fedora 45, gnome-shell 51.1, disposition `fr+oss` et IBus Anthy, écran à l'échelle 1, profil d'accélération `default`), après `neo-compute setup` et un redémarrage, l'extension 0.1.0+799301a6 chargée. Lancée par Claude sur la délégation d'Arthur, qui ne touchait ni la souris ni le clavier ; les gestes physiques viennent d'une souris et d'un clavier uinput (`/dev/uinput`, ACL `user:arthur:rw`), qui suivent le chemin des siens (evdev, libinput, Mutter). Sixième passe : `all subtests passed`, code 0, 29 contrôles `ok` et 14 sautés, chacun avec sa raison.
+
+- `mouse` : 20 clics gauches sur le canevas, chacun unique, au plus 1 px logique d'écart ; le premier dans une session neuve, après son mouvement d'amorçage. `mouse-buttons`, `drag` (10 dépôts sur 10), `hover`, `scroll`, `cursor`, `a29` et `session-closed` `ok`.
+- `keyboard` : `a`, `;`, `ctrl+a`, `shift+Tab` reçus avec leurs keysyms et modificateurs, la première touche de 20 sessions neuves reçue 20 fois. `type` : 200 caractères ASCII exacts par les touches de `fr+oss`.
+- `release-*` : Shift tenu par `hold_key`, relâché 9,29 ms après la fin de stdin, 9,23 ms après SIGINT, 9,66 ms après SIGTERM, 8,94 ms après l'annulation, par le serveur ; 1,06 ms après SIGKILL, par Mutter à la mort de la connexion ; bouton relâché 0,87 ms après une erreur d'outil (budget 50 ms).
+- `kill-*` : un mouvement physique de 14 px logiques pendant `left_click_drag` met en pause en 0,52 ms, le glisser répond la pause et relâche son bouton ; 5 mouvements de 3 px laissent le glisser aller au bout. Échap physique pendant `type` : pause en 0,29 ms après 26 caractères. Le raccourci de réarmement injecté par EI est ignoré ; pressé sur le clavier uinput, il réarme.
+- `input-classify` : 10 périphériques à nœud dans le seat d'Arthur ; aucune entrée injectée classée physique ; un geste simulé est refusé (« simulated gestures exist only in a test session », P12).
+- Sautés : `extension`, `displays`, `extension-lost` et `locked` (l'extension, l'échelle et l'écran verrouillé sont à Arthur), les contrôles AT-SPI (fixtures des sessions de test), `type-unicode` et `type-toolkits` (écrits pour la disposition `us` de la session de test ; la fixture Chrome refuse la session réelle).
+
+Les cinq premières passes ont échoué sur des défauts du selftest, que la session de test ne pouvait pas montrer :
+
+- `input-classify` exigeait un seat sans périphérique physique, vrai seulement sans écran. Sur la session réelle, il exige au moins un périphérique à nœud et le refus d'un geste simulé.
+- `kill-mouse` supposait qu'une unité uinput vaut un pixel logique. libinput accélère le mouvement : 9 unités seules déplacent le pointeur de 3 px logiques. Sur la session réelle, le contrôle cherche les unités d'un mouvement seul d'au moins 16 px et d'un mouvement d'au plus 4 px, puis juge chaque verdict sur le déplacement que mesure son `PhysicalInput` depuis la position injectée.
+- Le clavier uinput écrivait les quatre touches du raccourci d'un coup. Mutter signale le changement de dernier périphérique depuis une tâche différée (`mtk_idle_add_once`, `src/backends/meta-backend.c` de Mutter 51.1), après les gestionnaires synchrones de l'événement, dont `accelerator-activated`. Le N réarmait donc avant que le changement de périphérique dû au Ctrl ne soit signalé, et ce signal, arrivé pendant l'action suivante, la mettait en pause (cause lue dans `Trip`, que le kill switch enregistre désormais pour chaque déclenchement). Une main laisse au moins 30 ms entre Ctrl et N : le signal part au Ctrl, pendant la pause, et n'agit pas. Le clavier uinput presse donc les touches à 30 ms d'écart.
+
+Durcissement du kill switch, déduit du code et non observé : une lecture du pointeur qu'un mouvement injecté croise est écartée (le mouvement est compté avant son envoi), et la position de référence d'un geste est la position injectée la plus proche parmi celles envoyées dans les 2 ms de son heure, que Clutter donne en millisecondes entières (test unitaire dans `input.zig`).
+
+### Revue d'EP-024 (2026-11-24)
+
+Corrections faites après la sixième passe sur la session réelle, prouvées dans la session `gnome` du lanceur (43 contrôles sur 43 `ok`) et par des tests unitaires, pas encore sur la session réelle :
+
+- Un outil envoie ses événements en plusieurs appels au backend. Le drapeau d'annulation de la requête, le verrouillage et l'abonnement du kill switch sont désormais relus avant chaque événement, et avant chaque cran d'un défilement. Avant, un `left_click` avec `text: "ctrl"` envoyait encore son clic après un déclenchement. De même, un verrouillage pendant la relecture du pointeur laissait partir le clic vers l'invite de déverrouillage.
+- Une touche ou un bouton est compté comme tenu avant son envoi : un envoi qui échoue après l'appui est relâché quand même. Un relâchement qui échoue ferme le contexte EI, et Mutter relâche alors ce qu'il tenait.
+- Une session ouverte seulement pour lire la disposition (`checkText`) n'est plus amorcée. Un texte refusé n'envoie donc plus F15 avant sa réponse « Aucune touche envoyée ».
+- Une connexion du kill switch qui échoue le rendait aveugle, mais il restait armé. Désormais il désarme, relâche et met en pause, comme pour une extension perdue (P1), puis il se reconnecte.
+- Un signal unicast passe outre les règles de correspondance. `NameOwnerChanged` n'est donc accepté que du bus, et `ActiveChanged` que du nom unique qui possède `org.gnome.Shell.ScreenShield`. Un nom de l'extension passé à une autre connexion compte comme une perte. Les descripteurs qu'apporte un signal sont fermés.
+- L'heure d'un événement Clutter est un compte de millisecondes sur 32 bits, qui repart de zéro après 49,7 jours. Elle est replacée sur l'horloge monotone par différence modulo 2^32 (`eventNs`, test unitaire).
+
+Septième passe `selftest --real-session` sur ce code, le 2026-11-24 à 21:04, lancée par Claude sur la délégation d'Arthur, qui ne touchait ni la souris ni le clavier (binaire Debug, SHA-256 `399cb3986b7b8cb3...`, même extension 0.1.0+799301a6) : `all subtests passed`, code 0, 29 contrôles `ok` et les 14 mêmes sautés.
+
+- `mouse` : 20 clics, au plus 1 px logique d'écart ; `mouse-buttons`, `drag` (10 dépôts), `hover`, `scroll`, `cursor`, `a29`, `session-closed` `ok`. `keyboard` : la première touche de 20 sessions neuves, amorcées, reçue 20 fois ; `type` : 200 caractères exacts.
+- `release-*` : 5,29 ms après la fin de stdin, 10,10 ms après SIGINT, 5,67 ms après SIGTERM, 9,98 ms après l'annulation, 1,43 ms après SIGKILL (par Mutter), bouton relâché 1,10 ms après une erreur (budget 50 ms).
+- `kill-mouse` : 14 px logiques mettent en pause en 0,52 ms, 5 fois 3 px laissent le glisser aller au bout ; `kill-escape` : pause en 0,27 ms après 26 caractères ; `kill-pause` : le raccourci injecté par EI est ignoré, pressé sur le clavier uinput il réarme en 120,4 ms ; `indicator` `ok`.
+
+### Amendement du critère de réarmement de US-094 (2026-11-24)
+
+Le critère de US-094 nommait `Main.wm.addKeybinding`. Il énonce désormais le comportement attendu : l'extension prend le raccourci sans écrire aucun réglage (FR-54), seul un appui d'un périphérique physique lève la pause (FR-12), et le contrôle `kill-pause` le prouve. Le mécanisme reste `global.display.grab_accelerator` (voir plus haut). Deux raisons le font préférer : le raccourci est un paramètre du lancement (`--rearm-key`), qu'`addKeybinding` ne lirait que dans un réglage GSettings écrit par le serveur, et `accelerator-activated` nomme le périphérique de l'appui, ce qui permet de refuser un appui injecté.

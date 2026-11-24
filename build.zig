@@ -103,17 +103,23 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{.{ .name = "protocols", .module = proto_mod }},
         });
-        const bad = b.addObject(.{
-            .name = "denied_dbus_member",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tests/compile_errors/denied_dbus_member.zig"),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{.{ .name = "dbus", .module = wire_dbus }},
-            }),
-        });
-        bad.expect_errors = .{ .contains = "`org.gnome.ScreenSaver.SetActive` is denied (FR-61)" };
-        test_step.dependOn(&bad.step);
+        const denied = [_]struct { []const u8, []const u8 }{
+            .{ "denied_dbus_member", "`org.gnome.ScreenSaver.SetActive` is denied (FR-61)" },
+            .{ "denied_set_keymap", "`org.gnome.Mutter.RemoteDesktop.Session.SetKeymap` is denied (FR-61)" },
+        };
+        for (denied) |d| {
+            const bad = b.addObject(.{
+                .name = d[0],
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path(b.fmt("tests/compile_errors/{s}.zig", .{d[0]})),
+                    .target = target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "dbus", .module = wire_dbus }},
+                }),
+            });
+            bad.expect_errors = .{ .contains = d[1] };
+            test_step.dependOn(&bad.step);
+        }
     };
 
     // Lifecycle checks against the real binary (startup and EOF exit times).
@@ -634,6 +640,14 @@ const protocol_sources = [_][]const u8{
 /// the pinned sources (US-077). The sources are lazy: a build without the
 /// Linux backend fetches none, and the first pass of one that needs them
 /// gets null here while Zig fetches them.
+/// The interface files protogen reads from the repository itself.
+const local_protocol_files = [_][]const u8{
+    "bindings/linux/introspected/org.a11y.Bus.xml",
+    "bindings/linux/introspected/org.kde.KWin.EIS.RemoteDesktop.xml",
+    "src/backend/linux/gnome/extension/org.neocompute.Shell1.xml",
+    "src/backend/linux/gnome/extension/org.neocompute.Shell1.Test.xml",
+};
+
 const Protocols = struct {
     b: *std.Build,
     generator: ?*std.Build.Step.Compile = null,
@@ -669,6 +683,10 @@ const Protocols = struct {
         r.addPrefixedDirectoryArg("introspected=", b.path("bindings/linux/introspected"));
         // The interfaces neo-compute's own GNOME extension publishes.
         r.addPrefixedDirectoryArg("neocompute=", b.path("src/backend/linux/gnome/extension"));
+        // A directory argument is tracked by its path, not by what it
+        // holds: the files protogen reads from the repository are inputs
+        // too, or an edited interface keeps its old generated code.
+        for (local_protocol_files) |f| r.addFileInput(b.path(f));
         return .{ r, out };
     }
 

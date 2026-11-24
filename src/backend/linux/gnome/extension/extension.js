@@ -2,7 +2,8 @@
 // US-085; decision 0014, D2). It publishes org.neocompute.Shell1 on the
 // session bus: the windows with their stacking order, their activation and
 // management without a focus change, the pointer, the monitors' work areas,
-// and the classification of input by its source device (US-083).
+// the classification of input by its source device (US-083), and the
+// kill switch's re-arm shortcut and control label (US-094).
 //
 // Only the neo-compute server may call it: a caller is accepted when
 // /proc/<pid>/exe of its connection (GetConnectionUnixProcessID) is the
@@ -12,17 +13,35 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const BUS_NAME = 'org.neocompute.Shell1';
 const OBJECT_PATH = '/org/neocompute/Shell1';
 const DENIED = 'org.freedesktop.DBus.Error.AccessDenied';
+
+// TextInput, CommitText and ForwardKey statuses (org.neocompute.Shell1.xml).
+const TEXT_READY = 0;
+const TEXT_NO_FIELD = 1;
+const TEXT_SHELL = 2;
+const TEXT_NO_WINDOW = 3;
+const TEXT_MOVED = 4;
+// How long ForwardKey waits for the client to answer its key.
+const KEY_ACK_MS = 150;
+
 // How long Place and SetState wait for the client to take the new frame.
 const SETTLE_MS = 250;
 // A frame still this long after a change is the application's answer.
 const QUIET_MS = 30;
+// The control label's look per state (US-094): static, never animated.
+const LABEL_STYLE = {
+    acting: 'background-color: rgba(176, 96, 0, 0.92); color: white;',
+    paused: 'background-color: rgba(176, 0, 32, 0.92); color: white;',
+};
+const LABEL_BASE = 'font-weight: bold; font-size: 11pt; padding: 4px 12px; border-radius: 6px;';
 
 function readText(path) {
     try {
@@ -55,10 +74,31 @@ export default class NeoComputeExtension extends Extension {
             '/org/freedesktop/DBus', null, Gio.DBusSignalFlags.NONE,
             (_c, _s, _p, _i, _n, params) => {
                 const [name, , owner] = params.deepUnpack();
-                if (owner === '') this._callers.delete(name);
+                if (owner !== '')
+                    return;
+                this._callers.delete(name);
+                // The server's connection went (exit, SIGKILL): its grab
+                // and its label go with it.
+                this._rearm?.owners.delete(name);
+                if (this._rearm?.owners.size === 0)
+                    this._ungrab();
+                if (this._labelOwner === name)
+                    this._hideLabel();
             });
         this._lastDevice = global.backend.connect('last-device-changed',
             (_backend, device) => this._classify(device));
+        // The re-arm shortcut (US-094): Mutter names the source device of
+        // the key event that activated it.
+        this._rearm = null;
+        this._rearmSeq = 0;
+        this._rearmPhysical = 0;
+        this._rearmIgnored = 0;
+        this._simulatedRearm = false;
+        this._accelerator = global.display.connect('accelerator-activated',
+            (_display, action, device) => this._onAccelerator(action, device));
+        this._label = null;
+        this._labelOwner = null;
+        this._labelState = 'hidden';
         this._hooks = null;
         this._loadTestHooks();
         this._nameId = Gio.bus_own_name_on_connection(Gio.DBus.session, BUS_NAME,
@@ -69,6 +109,10 @@ export default class NeoComputeExtension extends Extension {
         Gio.bus_unown_name(this._nameId);
         this._hooks?.disable();
         this._hooks = null;
+        this._ungrab();
+        global.display.disconnect(this._accelerator);
+        this._label?.destroy();
+        this._label = null;
         global.backend.disconnect(this._lastDevice);
         Gio.DBus.session.signal_unsubscribe(this._ownerChanged);
         this._impl.unexport();
@@ -382,8 +426,9 @@ export default class NeoComputeExtension extends Extension {
     }
 
     // Counts an input of `name` and signals a physical one with the new
-    // sequence. Also used by testHooks.js for a simulated gesture.
-    recordInput(name, node, kind) {
+    // sequence and the pointer then. Also used by testHooks.js for a
+    // simulated gesture, which names its pointer `at`.
+    recordInput(name, node, kind, at = null) {
         const physical = node !== '';
         const s = this._stats.get(name) ?? {physical, node, count: 0};
         s.count++;
@@ -394,7 +439,8 @@ export default class NeoComputeExtension extends Extension {
         // The time of the event being processed, else now (a simulated one).
         const t = Clutter.get_current_event_time();
         this._lastPhysicalMs = t > 0 ? t : Math.floor(GLib.get_monotonic_time() / 1000);
-        this._impl.emit_signal('PhysicalInput', new GLib.Variant('(sst)', [kind, name, this._physicalSeq]));
+        const [x, y] = at ?? global.get_pointer();
+        this._impl.emit_signal('PhysicalInput', new GLib.Variant('(ssttii)', [kind, name, this._physicalSeq, this._lastPhysicalMs, x, y]));
     }
 
     InputStateAsync(_params, invocation) {
@@ -431,6 +477,200 @@ export default class NeoComputeExtension extends Extension {
         this._serve(invocation, () => {
             this._stats.clear();
             return new GLib.Variant('()', []);
+        });
+    }
+
+    // ------------------------------------------------------------ kill switch (US-094)
+
+    _ungrab() {
+        if (!this._rearm)
+            return;
+        global.display.ungrab_accelerator(this._rearm.action);
+        Main.wm.allowKeybinding(this._rearm.name, Shell.ActionMode.NONE);
+        this._rearm = null;
+    }
+
+    // Only a press from a physical keyboard re-arms (FR-12): an injected
+    // one (EI) has no device node and is counted, nothing more.
+    _onAccelerator(action, device) {
+        if (!this._rearm || action !== this._rearm.action)
+            return;
+        const simulated = this._simulatedRearm;
+        this._simulatedRearm = false;
+        if ((device?.get_device_node() ?? '') === '' && !simulated) {
+            this._rearmIgnored++;
+            return;
+        }
+        this._rearmPhysical++;
+        this._rearmSeq++;
+        this._impl.emit_signal('Rearm', new GLib.Variant('(t)', [this._rearmSeq]));
+    }
+
+    // Used by testHooks.js (SimulateRearm).
+    simulateNextRearm() {
+        this._simulatedRearm = true;
+    }
+
+    rearmStats() {
+        return [this._rearmPhysical, this._rearmIgnored];
+    }
+
+    SetRearmAsync([accelerator], invocation) {
+        const owner = invocation.get_sender();
+        this._serve(invocation, () => {
+            // One grab serves every server that asks for the same
+            // shortcut: Mutter grabs an accelerator once, and the Rearm
+            // signal reaches each of them.
+            const r = this._rearm;
+            if (r) {
+                r.owners.delete(owner);
+                if (accelerator === r.accelerator) {
+                    r.owners.add(owner);
+                    return new GLib.Variant('(b)', [true]);
+                }
+                if (r.owners.size > 0)
+                    return new GLib.Variant('(b)', [accelerator === '']);
+                this._ungrab();
+            }
+            if (accelerator === '')
+                return new GLib.Variant('(b)', [true]);
+            const action = global.display.grab_accelerator(accelerator, Meta.KeyBindingFlags.NONE);
+            if (action === Meta.KeyBindingAction.NONE)
+                return new GLib.Variant('(b)', [false]);
+            const name = Meta.external_binding_name_for_action(action);
+            // Every mode, the lock screen and the overview included.
+            Main.wm.allowKeybinding(name, Shell.ActionMode.ALL);
+            this._rearm = {action, name, accelerator, owners: new Set([owner])};
+            return new GLib.Variant('(b)', [true]);
+        });
+    }
+
+    _hideLabel() {
+        this._label?.hide();
+        this._labelOwner = null;
+        this._labelState = 'hidden';
+    }
+
+    // Used by testHooks.js (Indicator).
+    indicatorState() {
+        const l = this._label;
+        if (!l)
+            return [this._labelState, '', false, false, false, [0, 0, 0, 0]];
+        const [x, y] = l.get_transformed_position();
+        const [w, h] = l.get_transformed_size();
+        return [this._labelState, l.text ?? '', l.visible, l.reactive, l.can_focus,
+            [Math.round(x), Math.round(y), Math.round(w), Math.round(h)]];
+    }
+
+    // A label the pointer goes through (audit 4.1): not reactive, never
+    // focused, at the top of the primary monitor.
+    SetIndicatorAsync([state, text], invocation) {
+        const owner = invocation.get_sender();
+        this._serve(invocation, () => {
+            if (state === 'hidden' || !(state in LABEL_STYLE)) {
+                this._hideLabel();
+                return new GLib.Variant('()', []);
+            }
+            if (!this._label) {
+                this._label = new St.Label({reactive: false, can_focus: false, track_hover: false, name: 'neo-compute-indicator'});
+                Main.layoutManager.uiGroup.add_child(this._label);
+            }
+            this._label.set_style(LABEL_BASE + LABEL_STYLE[state]);
+            this._label.text = text;
+            const m = Main.layoutManager.primaryMonitor;
+            const [, width] = this._label.get_preferred_width(-1);
+            if (m)
+                this._label.set_position(m.x + Math.floor((m.width - width) / 2), m.y + 8);
+            Main.layoutManager.uiGroup.set_child_above_sibling(this._label, null);
+            this._label.show();
+            this._labelOwner = owner;
+            this._labelState = state;
+            return new GLib.Variant('()', []);
+        });
+    }
+
+    // ------------------------------------------------------------ text (US-092)
+
+    // Where text from the input method would go. The Shell's own entries
+    // take the input method's focus too: the overview's search, a menu or
+    // a dialog are refused before the client's field is even looked at.
+    _textInput() {
+        if (Main.modalCount > 0)
+            return TEXT_SHELL;
+        const kf = global.stage.get_key_focus();
+        if (kf !== null && kf !== global.stage)
+            return TEXT_SHELL;
+        if (!global.display.focus_window)
+            return TEXT_NO_WINDOW;
+        if (!Main.inputMethod?.currentFocus)
+            return TEXT_NO_FIELD;
+        return TEXT_READY;
+    }
+
+    // A commit and a forwarded key are both events of Clutter's queue,
+    // dispatched in order at the default priority; Mutter sends its
+    // text-input done from an idle at the next priority. An idle at
+    // DEFAULT_IDLE runs after both: the field has applied the text.
+    _afterDone(focus) {
+        return new Promise(resolve => {
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                resolve(Main.inputMethod?.currentFocus === focus ? TEXT_READY : TEXT_MOVED);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+    }
+
+    TextInputAsync(_params, invocation) {
+        this._serve(invocation, () => new GLib.Variant('(u)', [this._textInput()]));
+    }
+
+    CommitTextAsync([text], invocation) {
+        this._serve(invocation, async () => {
+            const status = this._textInput();
+            if (status !== TEXT_READY)
+                return new GLib.Variant('(u)', [status]);
+            const im = Main.inputMethod;
+            const focus = im.currentFocus;
+            im.commit(text);
+            return new GLib.Variant('(u)', [await this._afterDone(focus)]);
+        });
+    }
+
+    // A client applies a commit as it reads it but may queue a key for a
+    // later turn of its loop (Qt does): a commit sent after the key could
+    // pass it. The client answers a key it has handled with its new
+    // surrounding text, or loses the field (a Tab): the reply waits for
+    // either, KEY_ACK_MS at most for a field that reports neither.
+    _afterKey(focus, before) {
+        return new Promise(resolve => {
+            const start = GLib.get_monotonic_time();
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2, () => {
+                const im = Main.inputMethod;
+                const [text, cursor] = im?.getSurroundingText() ?? [null, 0];
+                const answered = im?.currentFocus !== focus || text !== before[0] || cursor !== before[1];
+                if (!answered && GLib.get_monotonic_time() - start < KEY_ACK_MS * 1000)
+                    return GLib.SOURCE_CONTINUE;
+                resolve(answered);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+    }
+
+    ForwardKeyAsync([keysym, code], invocation) {
+        this._serve(invocation, async () => {
+            const status = this._textInput();
+            if (status !== TEXT_READY)
+                return new GLib.Variant('(ub)', [status, false]);
+            const im = Main.inputMethod;
+            const focus = im.currentFocus;
+            const before = im.getSurroundingText();
+            const time = global.display.get_current_time_roundtrip();
+            // Clutter takes the XKB code, the evdev code plus 8.
+            im.forward_key(keysym, code + 8, 0, time, true);
+            im.forward_key(keysym, code + 8, 0, time, false);
+            // A Tab that moves the focus is the key doing its work: the
+            // next commit finds where the focus went.
+            return new GLib.Variant('(ub)', [TEXT_READY, await this._afterKey(focus, before)]);
         });
     }
 }

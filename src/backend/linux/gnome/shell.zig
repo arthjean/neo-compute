@@ -192,6 +192,25 @@ pub fn monitors(a: Allocator, p: Peer) dbus.Error![]const Monitor {
     return (try p.c.callTyped(a, p.dest, object_path, shell1.Monitors, .{}, struct { []const Monitor }, timeout_ms))[0];
 }
 
+/// Where text from the Shell's input method would go (US-092): the
+/// statuses of TextInput, CommitText and ForwardKey.
+pub const TextInput = enum(u32) { ready = 0, no_field = 1, shell = 2, no_window = 3, moved = 4, _ };
+
+pub fn textInput(a: Allocator, p: Peer) dbus.Error!TextInput {
+    return @fromBackingInt(@intCast((try p.c.callTyped(a, p.dest, object_path, shell1.TextInput, .{}, struct { u32 }, timeout_ms))[0]));
+}
+
+pub fn commitText(a: Allocator, p: Peer, text: []const u8) dbus.Error!TextInput {
+    return @fromBackingInt(@intCast((try p.c.callTyped(a, p.dest, object_path, shell1.CommitText, .{text}, struct { u32 }, timeout_ms))[0]));
+}
+
+/// The status, and whether the client answered the key (its surrounding
+/// text or its focus changed) before the extension's 150 ms ran out.
+pub fn forwardKey(a: Allocator, p: Peer, keysym: u32, code: u32) dbus.Error!struct { TextInput, bool } {
+    const r = try p.c.callTyped(a, p.dest, object_path, shell1.ForwardKey, .{ keysym, code }, struct { u32, bool }, timeout_ms);
+    return .{ @fromBackingInt(@intCast(r[0])), r[1] };
+}
+
 pub const DeviceStat = struct { name: []const u8, physical: bool, node: []const u8, count: u32 };
 
 pub fn inputStats(a: Allocator, p: Peer) dbus.Error![]const DeviceStat {
@@ -219,5 +238,6 @@ pub fn devices(a: Allocator, p: Peer) dbus.Error![]const Device {
     return (try p.c.callTyped(a, p.dest, object_path, shell1.Devices, .{}, struct { []const Device }, timeout_ms))[0];
 }
 
-/// The body of a PhysicalInput signal.
-pub const Physical = struct { []const u8, []const u8, u64 };
+/// The body of a PhysicalInput signal: kind, device, sequence, Clutter
+/// time (ms) and the pointer then (stage coordinates).
+pub const Physical = struct { []const u8, []const u8, u64, u64, i32, i32 };

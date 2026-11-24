@@ -152,7 +152,7 @@ pub fn main(init: std.process.Init) !u8 {
     var screenshot_size: u32 = display.default_long_side;
     var mode: mcp.Mode = .a11y;
     var policy_path: ?[]const u8 = null;
-    var rearm: keys.Combo = mcp.control.default_rearm;
+    var rearm: ?keys.Combo = null;
     var indicator = true;
     var i: usize = 1;
     if (i < args.len and std.mem.eql(u8, args[i], "serve")) i += 1;
@@ -210,7 +210,7 @@ pub fn main(init: std.process.Init) !u8 {
     return serve(init, .{ .trace = trace, .screenshot_size = screenshot_size, .mode = mode }, policy_path, rearm, indicator);
 }
 
-fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, rearm: keys.Combo, indicator: bool) !u8 {
+fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, rearm_arg: ?keys.Combo, indicator: bool) !u8 {
     const arena = init.arena.allocator();
     const env = init.environ_map;
     var options = base;
@@ -226,7 +226,6 @@ fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, re
     if (@hasDecl(Backend, "policy_rules")) pol.builtin = Backend.policy_rules;
     if (pol.problem) |why| std.debug.print("neo-compute: {s}: every application is limited to observe\n", .{why});
     options.policy = &pol;
-    options.rearm = rearm;
 
     // US-019: audit.jsonl in the backend's state folder.
     var log: ?audit.Audit = null;
@@ -262,6 +261,11 @@ fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, re
     // The server of the process tests logs the fake's inputs on stderr.
     if (build_options.fake_backend) backend.trace = true;
     defer if (@hasDecl(Backend, "deinit")) backend.deinit();
+    // The re-arm shortcut: --rearm-key, else the backend's default (GNOME
+    // binds Ctrl+Alt+Shift+R to its screen recorder, decision 0014), else
+    // Ctrl+Alt+Shift+R.
+    const rearm: keys.Combo = rearm_arg orelse if (@hasDecl(Backend, "defaultRearm")) backend.defaultRearm() else mcp.control.default_rearm;
+    options.rearm = rearm;
     // US-081: what this session offers, on stderr at start.
     if (@hasDecl(Backend, "writeCapabilities")) {
         var cap_buf: [4096]u8 = undefined;

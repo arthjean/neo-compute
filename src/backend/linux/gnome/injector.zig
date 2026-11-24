@@ -84,6 +84,11 @@ pub const Injector = struct {
         }
     }
 
+    pub fn key(i: *Injector, code: u32, press: bool) ei.Error!void {
+        try i.ctx.key(i.kbd, code, press);
+        try i.ctx.frame(i.kbd, ei.Context.nowUs());
+    }
+
     pub fn close(i: *Injector) void {
         i.ctx.stop(i.abs) catch {};
         i.ctx.stop(i.kbd) catch {};

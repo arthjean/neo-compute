@@ -15,6 +15,38 @@
       <arg name="kind" type="s" direction="in"/>
     </method>
     <!--
+      A physical pointer motion of (dx, dy) logical pixels: the pointer is
+      warped by that much from where it is, then the gesture is classified
+      physical (kill-mouse, US-094).
+    -->
+    <method name="SimulateMotion">
+      <arg name="dx" type="i" direction="in"/>
+      <arg name="dy" type="i" direction="in"/>
+    </method>
+    <!--
+      The next activation of the re-arm shortcut counts as a press of a
+      physical keyboard (kill-pause, US-094): the shortcut itself still goes
+      through Mutter's grab.
+    -->
+    <method name="SimulateRearm"/>
+    <!-- Activations of the re-arm shortcut: physical, and ignored (injected). -->
+    <method name="RearmStats">
+      <arg name="physical" type="u" direction="out"/>
+      <arg name="ignored" type="u" direction="out"/>
+    </method>
+    <!--
+      The control label (indicator, US-094): its state, text, whether it
+      shows, takes the pointer or the focus, and its stage rectangle.
+    -->
+    <method name="Indicator">
+      <arg name="state" type="s" direction="out"/>
+      <arg name="text" type="s" direction="out"/>
+      <arg name="visible" type="b" direction="out"/>
+      <arg name="reactive" type="b" direction="out"/>
+      <arg name="focusable" type="b" direction="out"/>
+      <arg name="rect" type="(iiii)" direction="out"/>
+    </method>
+    <!--
       The measuring instrument of probe A24: while on, a Clutter event
       filter counts each event the Shell processes by source device and
       type. Never on while serving: JavaScript on every input event of the

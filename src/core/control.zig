@@ -76,6 +76,15 @@ pub const Control = struct {
     /// the action that runs, or lifts the pause it set.
     pub fn toggle(self: *Control) Toggled {
         if (self.rearm()) return .rearmed;
+        self.pause();
+        return .paused;
+    }
+
+    /// Pauses the server, running or not: the kill switch lost its source
+    /// of physical input (GNOME's extension went, decision 0014 P1). The
+    /// running action is cancelled and reported as stopped; only the
+    /// physical shortcut lifts the pause (FR-12).
+    pub fn pause(self: *Control) void {
         self.paused.store(true, .release);
         // An action that begins from now on reads `paused` and is refused;
         // one that runs stops at its next checkpoint.
@@ -84,7 +93,6 @@ pub const Control = struct {
             self.cancel.store(true, .release);
         }
         self.changed();
-        return .paused;
     }
 
     pub fn isPaused(self: *const Control) bool {
@@ -132,6 +140,19 @@ test "the observer hears every change of busy and paused" {
     c.observe(null);
     c.beginAction();
     try std.testing.expectEqual(@as(u32, 4), count.n);
+}
+
+test "pause stops a running action and holds until the re-arm" {
+    var c: Control = .{};
+    c.pause();
+    try std.testing.expect(c.isPaused());
+    try std.testing.expect(!c.cancel.load(.acquire));
+    try std.testing.expect(c.rearm());
+    c.beginAction();
+    c.pause();
+    try std.testing.expect(c.cancel.load(.acquire));
+    try std.testing.expect(c.endAction());
+    try std.testing.expect(c.isPaused());
 }
 
 test "toggle pauses a running server, cancels the action that runs and re-arms a paused one" {

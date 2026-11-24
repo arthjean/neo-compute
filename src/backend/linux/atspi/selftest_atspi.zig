@@ -76,7 +76,7 @@ const Proc = struct {
 
 /// The handle of the first window whose title starts with `prefix`,
 /// waiting up to 30 s.
-fn handleStarting(backend: *Linux, a: Allocator, io: std.Io, prefix: []const u8) ?u64 {
+pub fn handleStarting(backend: *Linux, a: Allocator, io: std.Io, prefix: []const u8) ?u64 {
     const deadline = sock.nowNs() + 30 * std.time.ns_per_s;
     while (sock.nowNs() < deadline) {
         backend.clearGap();

@@ -136,4 +136,39 @@ export class TestHooks {
             return new GLib.Variant('()', []);
         });
     }
+
+    _simulated(invocation, answer) {
+        const uid = String(Gio.Credentials.new().get_unix_user());
+        if (!inTestSession(GLib.getenv('NC_SESSION'), GLib.getenv('XDG_RUNTIME_DIR'), uid)) {
+            invocation.return_dbus_error(DENIED, 'neo-compute: simulated gestures exist only in a test session');
+            return;
+        }
+        this._extension.serveTrusted(invocation, answer);
+    }
+
+    // A physical motion: the pointer moves by (dx, dy) from where it is,
+    // and the gesture is classified physical with the position it reached.
+    SimulateMotionAsync([dx, dy], invocation) {
+        this._simulated(invocation, () => {
+            const [x, y] = global.get_pointer();
+            global.stage.get_context().get_backend().get_default_seat().warp_pointer(x + dx, y + dy);
+            this._extension.recordInput('neo-compute simulated device', '/dev/input/simulated', 'pointer', [x + dx, y + dy]);
+            return new GLib.Variant('()', []);
+        });
+    }
+
+    SimulateRearmAsync(_params, invocation) {
+        this._simulated(invocation, () => {
+            this._extension.simulateNextRearm();
+            return new GLib.Variant('()', []);
+        });
+    }
+
+    RearmStatsAsync(_params, invocation) {
+        this._extension.serveTrusted(invocation, () => new GLib.Variant('(uu)', this._extension.rearmStats()));
+    }
+
+    IndicatorAsync(_params, invocation) {
+        this._extension.serveTrusted(invocation, () => new GLib.Variant('(ssbbb(iiii))', this._extension.indicatorState()));
+    }
 }

@@ -205,7 +205,7 @@ pub const no_kill_switch = "Entrée réelle indisponible : sans l'extension GNOM
 fn composeGnome(t: *capabilities.Table, d: Detected, helper: Helper) void {
     const ready = helper.status == .ready;
     const why, const next = shell.cause(helper.status);
-    const dependent = [_]capabilities.Cap{ .helper, .window_list, .window_manage, .pointer_position, .physical_input };
+    const dependent = [_]capabilities.Cap{ .helper, .window_list, .window_manage, .pointer_position, .physical_input, .text };
     var mismatch_buf: [capabilities.max_text]u8 = undefined;
     const mismatch: ?[]const u8 = switch (helper.status) {
         // US-082: every tool that depends on it names both versions.
@@ -218,6 +218,7 @@ fn composeGnome(t: *capabilities.Table, d: Detected, helper: Helper) void {
         t.yes(.window_manage, "extension, sans changer le focus", .{});
         t.yes(.pointer_position, "extension, global.get_pointer", .{});
         t.yes(.physical_input, "extension, périphérique d'origine de chaque entrée (A24)", .{});
+        t.yes(.text, "méthode de saisie de GNOME Shell, text-input-v3 (A26 bis)", .{});
     } else if (mismatch) |text| {
         for (dependent) |c| t.noWith(c, why, text);
     } else for (dependent) |c| t.no(c, why, next);
@@ -234,7 +235,6 @@ fn composeGnome(t: *capabilities.Table, d: Detected, helper: Helper) void {
         t.yes(.keyboard, "Mutter RemoteDesktop, EI, disposition XKB du clavier EI", .{});
         t.yes(.clipboard, "Mutter RemoteDesktop", .{});
     }
-    t.no(.text, "saisie Unicode d'IBus non mesurée (US-092)", "Tape les caractères de la disposition active.");
     // The extension captures nothing yet: its capture waits for A25
     // (US-095, US-096), so only ScreenCast offers one.
     if (d.screencast) {

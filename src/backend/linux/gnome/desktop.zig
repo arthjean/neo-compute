@@ -197,6 +197,33 @@ pub const Desktop = struct {
         return l.toPhysical(@floatFromInt(at[0]), @floatFromInt(at[1]));
     }
 
+    /// Where the pointer is, in stage coordinates (the extension's
+    /// `global.get_pointer`).
+    pub fn pointerLogical(d: *Desktop) ?[2]f32 {
+        const a = d.reset();
+        const p = d.peer() orelse return null;
+        const at = shell.pointer(a, p) catch |e| {
+            d.failed(e);
+            return null;
+        };
+        return .{ @floatFromInt(at[0]), @floatFromInt(at[1]) };
+    }
+
+    /// A physical pixel as a stage point, for EI's absolute pointer.
+    pub fn toLogical(d: *Desktop, p: [2]i32) ?[2]f32 {
+        _ = d.reset();
+        const l = d.currentLayoutKeep() orelse return null;
+        const v = l.toLogical(p[0], p[1]);
+        return .{ @floatCast(v[0]), @floatCast(v[1]) };
+    }
+
+    /// Whether the screen is locked (`org.gnome.ScreenSaver.GetActive`);
+    /// null when the Shell does not answer.
+    pub fn screenLocked(d: *Desktop) ?bool {
+        const v = d.bus.callTyped(d.reset(), "org.gnome.Shell.ScreenShield", "/org/gnome/ScreenSaver", dbus.ifaces.org_gnome_ScreenSaver.GetActive, .{}, struct { bool }, 200) catch return null;
+        return v[0];
+    }
+
     pub fn activate(d: *Desktop, id: u64) ?bool {
         const p = d.peer() orelse return null;
         return shell.activate(d.reset(), p, id) catch |e| {
@@ -223,6 +250,31 @@ pub const Desktop = struct {
             return .failed;
         };
         return if (got) |b| .{ .ok = b } else .closed;
+    }
+
+    /// The input method's target (US-092), or null with `failure` set.
+    pub fn textInput(d: *Desktop) ?shell.TextInput {
+        const p = d.peer() orelse return null;
+        return shell.textInput(d.reset(), p) catch |e| {
+            d.failed(e);
+            return null;
+        };
+    }
+
+    pub fn commitText(d: *Desktop, text: []const u8) ?shell.TextInput {
+        const p = d.peer() orelse return null;
+        return shell.commitText(d.reset(), p, text) catch |e| {
+            d.failed(e);
+            return null;
+        };
+    }
+
+    pub fn forwardKey(d: *Desktop, keysym: u32, code: u32) ?struct { shell.TextInput, bool } {
+        const p = d.peer() orelse return null;
+        return shell.forwardKey(d.reset(), p, keysym, code) catch |e| {
+            d.failed(e);
+            return null;
+        };
     }
 
     pub fn close(d: *Desktop, id: u64) ?bool {

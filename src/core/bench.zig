@@ -191,7 +191,10 @@ pub fn Transport(comptime Stub: type) type {
             self.server.deinit();
         }
 
-        pub fn step(self: *Self, t: *Timings) !void {
+        /// Aligned on a cache line: the dispatcher is inlined here, and
+        /// where its loops fall moved `serialize` by 25 % with code added
+        /// elsewhere in the binary (4.9 against 6.2 us, EP-024).
+        pub fn step(self: *Self, t: *Timings) align(64) !void {
             for (0..rounds) |_| for (lines) |line| {
                 try self.server.handleMessage(line, &self.sink.writer);
                 // handleMessage clears the server's timings per message; fold

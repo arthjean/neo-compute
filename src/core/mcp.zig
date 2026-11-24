@@ -591,7 +591,7 @@ pub fn Server(comptime Backend: type, comptime tools: anytype) type {
                 break :blk Result.err(self.options.instance_refusal orelse instance_message);
             } else if (acts and self.control.isPaused()) blk: {
                 outcome = "paused";
-                break :blk Result.err(control.paused_message);
+                break :blk Result.err(self.pausedText());
             } else if (background and acts)
                 self.guarded(&ctx, name, args, &guard_seen)
             else if (background)
@@ -607,7 +607,7 @@ pub fn Server(comptime Backend: type, comptime tools: anytype) type {
             if (acts and self.control.endAction()) {
                 // The kill switch fired: the response says so instead of
                 // the tool's own cancellation message.
-                result = Result.err(control.paused_message);
+                result = Result.err(self.pausedText());
                 outcome = "paused";
             }
             appendLine(ctx.arena, &result, late.line);
@@ -624,6 +624,13 @@ pub fn Server(comptime Backend: type, comptime tools: anytype) type {
             if (result.is_error) self.backend.releaseAllInputs();
             if (self.options.trace) result.token_estimate = estimateResultTokens(&result);
             try self.writeToolResult(out, id, &result);
+        }
+
+        /// The refusal of a paused server: the backend names a pause it
+        /// set itself (GNOME: the extension went, decision 0014 P1).
+        fn pausedText(self: *Self) []const u8 {
+            if (comptime @hasDecl(Backend, "pausedMessage")) if (self.backend.pausedMessage()) |m| return m;
+            return control.paused_message;
         }
 
         /// The process a window belongs to for the user: the application a

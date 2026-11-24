@@ -2095,11 +2095,18 @@ pub fn observeWith(ctx: anytype, r: Result, observe: ?Observe, settle_timeout_ms
     // settles on the target's own change events, and so does a backend
     // whose events tell of every change in any mode (US-088).
     const always = comptime eventsAlways(@typeInfo(@TypeOf(ctx.backend)).pointer.child);
-    const settled = if ((ctx.session.background or always) and window != null) blk: {
-        const s = settleEvents(ctx, timeout, window.?);
+    // A backend that settles on events never reads the screen: an action
+    // that named no window settles on the window it acted on, else the
+    // foreground one.
+    const events_window: ?u64 = if (window) |w| w else if (always) (if (ctx.target) |t| t.handle else ctx.backend.foregroundWindow()) else null;
+    const settled = if ((ctx.session.background or always) and events_window != null) blk: {
+        const s = settleEvents(ctx, timeout, events_window.?);
         reread = s.reread;
         break :blk s.settled;
-    } else settle(ctx, timeout, window);
+    } else if (always)
+        Settled{ .unavailable = "aucune fenêtre cible" }
+    else
+        settle(ctx, timeout, window);
     const note = if (reread) " (" ++ reread_note ++ ")" else "";
     const status = switch (settled) {
         .settled => |n| fmt(ctx.arena, "settled in {d} ms{s}", .{ n, note }),

@@ -130,6 +130,12 @@ pub fn drag(ctx: anytype, start: [2]i32, end: [2]i32, text: ?[]const u8) Result 
         const y: i32 = a[1] + @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(b[1] - a[1])) * t)));
         ctx.backend.sendMouse(&.{.{ .move = .{ x, y } }}) catch |e| return inputError(e);
     }
+    // A backend whose drop needs time at the end point before the release
+    // declares that dwell; the others release at once, as before.
+    const Backend = @typeInfo(@TypeOf(ctx.backend)).pointer.child;
+    if (@hasDecl(Backend, "drag_dwell_ns")) {
+        if (!ctx.sleep(Backend.drag_dwell_ns)) return Result.err("Glisser annulé : bouton relâché.");
+    }
     ctx.backend.sendMouse(&.{.{ .up = .left }}) catch |e| return inputError(e);
     holdMods(ctx, mods, .release) catch |e| return inputError(e);
     return Result.text("ok");
@@ -263,6 +269,9 @@ pub fn typeText(ctx: anytype, text: []const u8) Result {
     const view = std.unicode.Utf8View.init(text) catch return Result.err("Texte invalide : UTF-8 attendu.");
     if (foregroundCheck(ctx)) |r| return r;
     const Backend = @typeInfo(@TypeOf(ctx.backend)).pointer.child;
+    // A backend that types through the active layout checks every
+    // character before the first key (FR-51): nothing is lost in silence.
+    if (@hasDecl(Backend, "checkText")) if (ctx.backend.checkText(ctx.arena, text)) |msg| return Result.err(msg);
     const pace: u64 = if (@hasDecl(Backend, "type_pace_ns")) Backend.type_pace_ns else 0;
     var it = view.iterator();
     var prev_cr = false;

@@ -105,6 +105,17 @@ pub const Layout = struct {
         };
     }
 
+    /// Physical pixel to stage point (logical coordinates): where EI's
+    /// absolute pointer goes to reach it (A29).
+    pub fn toLogical(l: *const Layout, x: i32, y: i32) [2]f64 {
+        const m = l.monitorAtPhysical(x, y) orelse return .{ @floatFromInt(x), @floatFromInt(y) };
+        const s = l.factor(m);
+        return .{
+            @as(f64, @floatFromInt(m.logical.x)) + @as(f64, @floatFromInt(x - m.physical.x)) / s,
+            @as(f64, @floatFromInt(m.logical.y)) + @as(f64, @floatFromInt(y - m.physical.y)) / s,
+        };
+    }
+
     /// Stage rectangle to physical pixels, through the monitor of its center.
     pub fn rectToPhysical(l: *const Layout, r: Rect) Rect {
         const cx = @as(f64, @floatFromInt(r.x)) + @as(f64, @floatFromInt(r.w)) / 2;

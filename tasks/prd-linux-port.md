@@ -8,6 +8,7 @@
 | 1.0 | 2026-11-20 | Arthur Jean | Version initiale : portage Linux (GNOME de référence, KDE, wlroots) d'après l'audit `docs/research/2026-11-20-audit-portage-linux.md` et la décision `docs/decisions/0014-portage-linux.md` (D1 à D14), EP-019 à EP-032 |
 | 1.2 | 2026-11-20 | Arthur Jean | Toute preuve sous Windows (gates de l'hôte Windows, `selftest`, `selftest --background`, bench Windows, dry run des évals Windows) sort des stories et passe dans l'epic final EP-033 (US-126 à US-128) : le portage s'itère et se certifie sous Linux sans redémarrer sous Windows |
 | 1.1 | 2026-11-20 | Arthur Jean | P1, P3, P9, P10 et P12 tranchés (décision 0014, « Amendement du PRD Linux ») : pause à la perte de l'extension (US-094) ; evdev limité aux périphériques de pointeur et réarmement par un clic physique sur le libellé sous wlroots (US-121, US-125) ; filtre seccomp étendu à `execve`, `ptrace` et `process_vm_*` (US-119) ; lanceur qui ne reçoit qu'un identifiant `.desktop` (US-099) ; crochets de test absents des builds de release (`-Dtest-hooks`, US-083, US-120) |
+| 1.3 | 2026-11-22 | Arthur Jean | D9 amendé (décision 0014, « Amendement du 2026-11-22 ») : le texte hors disposition passe en entier par la méthode de saisie de GNOME Shell (A26 bis), plus par Ctrl+Maj+U ni par le presse-papiers ; US-092 réécrite et libérée de US-098. Le critère « libellé absent des captures » de US-094 passe à US-096 (contrôle `capture-no-label`) |
 
 ## Problem Statement
 
@@ -167,7 +168,8 @@ Les sources primaires sont l'audit `docs/research/2026-11-20-audit-portage-linux
 
 - **A24 :** l'extension GNOME distingue une entrée physique d'une entrée injectée par le périphérique d'origine de l'événement Clutter. Un nœud de périphérique (`/dev/input/event*`) non nul signifie une entrée physique, car RemoteDesktop et EI n'en créent aucun (audit 7, mesuré). Haut risque : le kill switch de GNOME (P1, D14) et le mode arrière-plan en dépendent. Validé par US-083 sur la session réelle, avant US-094.
 - **A25 :** l'extension capture l'écran et une fenêtre dans le Shell, et transmet les pixels par memfd dans les budgets `capture` (8 ms) et `screenshot` (30 ms p95). Une fenêtre recouverte y garde ses propres pixels, et l'extension signale les changements de chaque fenêtre (dommage de son acteur). Haut risque : la voie de capture (D10, D11) en dépend. Validé par US-095.
-- **A26 :** la saisie Unicode d'IBus (Ctrl+Maj+U, code, espace) tape un caractère hors disposition dans GTK 4, Qt 6 et Chrome sous GNOME. Validé par US-092.
+- **A26 :** la saisie Unicode d'IBus (Ctrl+Maj+U, code, espace) tape un caractère hors disposition dans GTK 4, Qt 6 et Chrome sous GNOME. Infirmée par US-092 pour KWrite (KTextEditor inverse l'ordre des caractères composés), avec une course dans GTK 4 (décision 0014).
+- **A26 bis :** la méthode de saisie de GNOME Shell (`Main.inputMethod.commit`, protocole text-input-v3) remet un texte hors disposition au champ qui a le focus dans GTK 4, Qt 6, KTextEditor, Chrome et un terminal Wayland. Validée par la sonde de US-092 (décision 0014) ; les applications X11 sous Xwayland ne sont pas mesurées et sont refusées.
 - **A27 :** dans une vraie session Plasma 6.8, EIS, ScreenShot2 et Scripting restent accessibles sans dialogue à un processus sans fichier `.desktop`, comme sous KWin headless. Haut risque pour EP-027. Validé par US-105.
 - **A28 :** un script KWin lit la position du curseur et est prévenu de ses changements (`workspace.cursorPos`, `cursorPosChanged`). Validé par US-105.
 - **A29 :** à une échelle fractionnaire, la région absolue EI est en coordonnées logiques de l'écran. Validé par US-090 à 1, 1,5 et 2.
@@ -181,7 +183,7 @@ Les sources primaires sont l'audit `docs/research/2026-11-20-audit-portage-linux
 - **A37 :** sous wlroots, un processus gardien relâche les touches tenues en moins de 50 ms après le SIGKILL du serveur. Le gardien X11 est mesuré à 0,26 ms ; sous wlroots, un nouveau client qui appuie puis relâche débloque la touche (audit 4.3 et 4.5). Validé par US-121.
 - **A38 :** Paramètres de GNOME (`gnome-control-center`) fonctionne dans gnome-shell sans écran, pour les tâches d'évals. Validé par US-117.
 - **A39 :** le binaire Linux ReleaseFast strippé reste sous 3 MB, cible Windows du PRD background. Le serveur actuel (backend factice) fait 1,9 Mo en musl strippé (audit 10). Validé par US-120.
-- **A40 :** sous GNOME, le presse-papiers de la session RemoteDesktop se lit (`SelectionRead`) et signale les changements de propriétaire. Seule l'écriture est mesurée (audit 4.1). À défaut, l'extension lit le presse-papiers par `St.Clipboard` et suit les changements par le signal `owner-changed` de `Meta.Selection`. Le presse-papiers (US-098), la restauration de US-092 et le témoin de US-100 en dépendent. Validé par US-098.
+- **A40 :** sous GNOME, le presse-papiers de la session RemoteDesktop se lit (`SelectionRead`) et signale les changements de propriétaire. Seule l'écriture est mesurée (audit 4.1). À défaut, l'extension lit le presse-papiers par `St.Clipboard` et suit les changements par le signal `owner-changed` de `Meta.Selection`. Le presse-papiers (US-098) et le témoin de US-100 en dépendent. Validé par US-098.
 - **A41 :** sous KDE, un mouvement physique du pointeur se distingue de l'entrée injectée par l'écart entre la position du curseur et la dernière position absolue injectée par le serveur, sans faux déclenchement. L'audit juge cette détection « moins sûre » (audit 14, point 4), sans l'avoir mesurée. Haut risque : le kill switch de KDE (P2) en dépend. Validé par US-105 sur une vraie session Plasma.
 - **A42 :** sous wlroots, les pointeurs et claviers virtuels ne créent aucun nœud dans `/dev/input`, donc tout événement evdev est physique. C'est mesuré pour RemoteDesktop et EI seulement (audit 7) ; le kill switch evdev n'est pas mesuré (audit 16). Validé par US-121.
 - **A43 :** l'option `hide-caller-windows` de ScreenShot2 retire des captures la surface layer-shell du libellé. C'est déduit (audit 4.2). Validé par US-108.
@@ -686,7 +688,7 @@ Lire les arbres, agir sans entrée, suivre les changements et masquer les mots d
 
 Sous GNOME, piloter la vraie souris et le vrai clavier par le canal EI de RemoteDesktop, sans perte d'événement et avec relâche garantie, kill switch par entrée physique et libellé (décision 0014, D14). Livraison 1.
 
-**Definition of Done:** Dans la session `gnome`, les contrôles suivants sont `ok` : `mouse`, `mouse-buttons`, `mouse-bounds`, `drag`, `hover`, `scroll`, `keyboard`, `type`, `type-unicode`, `release-eof`, `release-sigint`, `release-sigterm`, `release-sigkill`, `kill-escape`, `kill-mouse`, `kill-pause`, `cursor`, `indicator` et `locked`. Une passe `selftest --real-session` d'Arthur sur sa session est consignée dans 0014.
+**Definition of Done:** Dans la session `gnome`, les contrôles suivants sont `ok` : `mouse`, `mouse-buttons`, `mouse-bounds`, `drag`, `hover`, `scroll`, `keyboard`, `type`, `type-unicode`, `type-toolkits`, `release-eof`, `release-sigint`, `release-sigterm`, `release-sigkill`, `kill-escape`, `kill-mouse`, `kill-pause`, `cursor`, `indicator` et `locked`. Une passe `selftest --real-session` d'Arthur sur sa session est consignée dans 0014.
 
 #### US-090: Pointeur réel par EI
 **Description:** En tant que Claude Code, je veux cliquer, double-cliquer, glisser, survoler et faire défiler avec la vraie souris sous GNOME afin de mener une passe visuelle qui exige un vrai comportement de pointeur.
@@ -729,14 +731,18 @@ Sous GNOME, piloter la vraie souris et le vrai clavier par le canal EI de Remote
 
 **Priority:** P1
 **Size:** M (3 pts)
-**Dependencies:** Blocked by US-091, US-098
+**Dependencies:** Blocked by US-091
 
 **Acceptance Criteria:**
 - [ ] Une sonde, dans la session `gnome` avec un `ibus-daemon` privé, tape « é ü 😀 中文 » par Ctrl+Maj+U dans la fixture GTK 4, dans KWrite (Qt 6) et dans la page Chrome. Le verdict de A26 par toolkit est consigné dans 0014.
-- [ ] Si A26 est validée pour les trois toolkits, alors `type` tape ces caractères par Ctrl+Maj+U, et le contrôle `type-unicode` vérifie le texte reçu par la fixture.
-- [ ] Si A26 est infirmée pour un toolkit, alors `type` passe par le presse-papiers de la session RemoteDesktop. Il sauvegarde tous les types MIME de la sélection courante, écrit le texte, envoie Ctrl+V, restaure la sélection, puis vérifie la restauration en la relisant. Le contrôle `type-unicode` vérifie alors le texte reçu par la fixture par cette voie.
-- [ ] Étant donné une restauration du presse-papiers qui échoue, alors le résultat porte la ligne « Presse-papiers non restauré : son propriétaire a disparu. ».
-- [ ] Étant donné la politique `clipboard` refusée pour la cible, alors la voie du presse-papiers n'est pas prise, et l'outil répond avec le message de US-091.
+- [ ] Une sonde remet le même texte par la méthode de saisie de GNOME Shell dans GTK 4, Qt 6, KWrite, Chrome et un terminal Wayland. Le verdict de A26 bis est consigné dans 0014 (décision du 2026-11-22, D9 amendé).
+- [ ] Un texte dont la disposition active a tous les caractères part par ses touches (US-091). Un texte auquel elle en manque un part en entier par la méthode de saisie : chaque caractère par `CommitText`, Entrée et Tab par `ForwardKey`, et aucune touche EI, qu'IBus remettrait après les envois qui la suivent. Chaque appel de l'extension ne répond qu'après le `done` de text-input que Mutter envoie, si bien qu'un envoi n'en remplace jamais un autre. `ForwardKey` ne répond qu'une fois que le client a traité la touche (son texte autour du curseur ou son focus a changé), 150 ms au plus, si bien qu'un envoi ne double jamais une touche que le client a mise en file.
+- [ ] Le contrôle `type-unicode` vérifie dans la fixture GTK 4 le texte reçu : « é ü 😀 中文 » 5 fois, un texte mêlé d'Entrée et de Tab 3 fois et 50 alternances de « a » et « é », exacts. AT-SPI relit le texte du champ, et `key x`, `type é` puis `type y` arrivent dans cet ordre 10 fois sur 10.
+- [ ] Le contrôle `type-toolkits` vérifie le texte reçu par Qt 6 (`QLineEdit`, `QPlainTextEdit`), par KWrite (le fichier qu'il enregistre) et par la page Chrome (relu aussi par AT-SPI). Une application absente est sautée et nommée.
+- [ ] Étant donné aucun champ de texte Wayland qui a le focus de saisie (un bouton, une zone de dessin, une application X11), alors rien n'est envoyé, et l'outil répond « Caractères absents de la disposition <nom> : <liste>, et aucun champ de texte Wayland n'a le focus de saisie (un bouton, une zone de dessin, une application X11) : clique dans un champ de texte, ou tape seulement les caractères de la disposition. Aucune touche envoyée. »
+- [ ] Étant donné l'interface de GNOME Shell qui a le focus (vue d'ensemble, menu, dialogue), alors rien n'est envoyé, et l'outil répond « Caractères absents de la disposition <nom> : <liste>, et l'interface de GNOME Shell a le focus (vue d'ensemble, menu ou dialogue) : ferme-la, puis relance type. Aucune touche envoyée. »
+- [ ] Étant donné le champ qui perd le focus en cours de texte, alors l'envoi s'arrête, et l'outil répond « Saisie interrompue après <n> caractères : <cause>. Le reste du texte n'a pas été envoyé. ». <n> est le nombre de caractères que le champ a reçus (fixture `--steal-focus-after` 1, 3 et 7).
+- [ ] Un Échap physique pendant un texte de 200 « é » met le serveur en pause en moins de 100 ms, et l'outil répond le message de pause (FR-12).
 
 #### US-093: Relâchement des entrées tenues sous GNOME
 **Description:** En tant qu'Arthur, je veux qu'aucune touche ni aucun bouton ne reste enfoncé quand le serveur s'arrête, quelle que soit la façon, afin que mon clavier reste utilisable.
@@ -764,9 +770,9 @@ Sous GNOME, piloter la vraie souris et le vrai clavier par le canal EI de Remote
 - [ ] Le contrôle `kill-mouse` produit, par `SimulatePhysical`, un mouvement physique de 9 px pendant un `left_click_drag` en cours. L'action est annulée et le serveur passe en pause en moins de 100 ms. Le seuil est celui de Windows : plus de 8 px (`move_threshold_px`, `src/backend/windows/hooks.zig:17`).
 - [ ] Le contrôle `kill-escape` produit de même un Échap physique pendant un `type` de 200 caractères : l'action est annulée et le serveur passe en pause en moins de 100 ms.
 - [ ] Étant donné un mouvement physique de 8 px pendant une action, alors l'action continue et le serveur ne passe pas en pause.
-- [ ] Le raccourci de réarmement est déclaré par l'extension (`Main.wm.addKeybinding`). Seul un appui physique lève la pause (FR-12), et un appui injecté est ignoré (contrôle `kill-pause`, avec `SimulatePhysical` de US-083).
+- [ ] Le raccourci de réarmement est pris par l'extension sans écrire aucun réglage (FR-54). Seul un appui d'un périphérique physique lève la pause (FR-12), et un appui injecté est ignoré (contrôle `kill-pause`, avec `SimulatePhysical` de US-083). Mécanisme : 0014, amendement du 2026-11-24.
 - [ ] Le libellé est un `St.Label` posé dans `uiGroup`, avec `reactive: false` et `can_focus: false`. Il montre les états « en action » et « en pause », et un clic sur lui atteint la fenêtre dessous (contrôle `indicator`).
-- [ ] Le libellé est absent de toute image rendue par `screenshot` et `zoom`.
+- Le critère « libellé absent de toute image rendue par `screenshot` et `zoom` » est passé à US-096, qui livre la capture (contrôle `capture-no-label`, décision 0014 du 2026-11-22).
 - [ ] Étant donné `org.gnome.ScreenSaver.GetActive` à `true`, alors les outils d'entrée et de capture répondent avec le message existant de session inactive. Aucune entrée n'est envoyée, car l'entrée injectée atteindrait l'invite de déverrouillage (audit 4.1, contrôle `locked`).
 - [ ] Étant donné un verrouillage pendant `hold_key`, alors les entrées sont relâchées en moins de 50 ms.
 - [ ] Le serveur n'appelle jamais `org.gnome.ScreenSaver.SetActive` : la liste de refus de US-077 le prouve, car l'appel déverrouille sans mot de passe (audit 4.1).
@@ -780,7 +786,7 @@ Sous GNOME, piloter la vraie souris et le vrai clavier par le canal EI de Remote
 
 Donner à GNOME `screenshot`, `zoom`, `ui_tree marks`, `clipboard` et `app_launch` avec masquage des mots de passe, presse-papiers sans fuite et lancement sans shell (chantier L7). Livraison 1, sauf US-097 en livraison 2.
 
-**Definition of Done:** Dans la session `gnome`, les contrôles `capture-window`, `capture-scale`, `capture-covered`, `capture-no-indicator`, `password-mask-image`, `ui-marks`, `clipboard`, `apps-catalog`, `app-launch` et `open-path` sont `ok`. `screenshot` tient le budget de 30 ms p95, et les verdicts de A25 et A40 sont consignés dans 0014.
+**Definition of Done:** Dans la session `gnome`, les contrôles `capture-window`, `capture-scale`, `capture-covered`, `capture-no-indicator`, `capture-no-label`, `password-mask-image`, `ui-marks`, `clipboard`, `apps-catalog`, `app-launch` et `open-path` sont `ok`. `screenshot` tient le budget de 30 ms p95, et les verdicts de A25 et A40 sont consignés dans 0014.
 
 #### US-095: Sonde A25 : capture par l'extension
 **Description:** En tant qu'Arthur, je veux mesurer si l'extension capture l'écran et une fenêtre recouverte dans les budgets afin de choisir la voie de capture sur une mesure (D10).
@@ -802,7 +808,7 @@ Donner à GNOME `screenshot`, `zoom`, `ui_tree marks`, `clipboard` et `app_launc
 
 **Priority:** P0
 **Size:** L (5 pts)
-**Dependencies:** Blocked by US-095, US-089, US-085
+**Dependencies:** Blocked by US-095, US-089, US-085, US-094
 
 **Acceptance Criteria:**
 - [ ] `capture` rend l'image d'un écran par l'extension, et `captureWindow` celle d'une fenêtre, recouverte comprise. Les pixels BGRA passent par un memfd, puis par le réducteur et l'encodeur existants.
@@ -814,6 +820,7 @@ Donner à GNOME `screenshot`, `zoom`, `ui_tree marks`, `clipboard` et `app_launc
 - [ ] `screenshot` avec `window` d'une fenêtre entièrement recouverte montre la fenêtre et non ce qui la couvre (contrôle `capture-covered`).
 - [ ] Les champs mot de passe de la fenêtre capturée sont noirs dans `screenshot` et dans un `zoom` sur eux (contrôle `password-mask-image`).
 - [ ] L'extension rend la visibilité de l'indicateur de partage d'écran du panneau. Le contrôle `capture-no-indicator` la lit fausse pendant et après 20 captures par l'extension.
+- [ ] Le libellé de US-094 est absent de toute image rendue par `screenshot` et `zoom`, en action comme en pause : le contrôle `capture-no-label` compare 20 captures de l'écran où il est affiché avec les pixels sous son rectangle sans lui (critère venu de US-094, décision 0014 du 2026-11-22).
 - [ ] Étant donné une fenêtre minimisée, alors `screenshot` avec `window` répond « Fenêtre minimisée : restaure-la avec window_set (state normal). » sans image.
 - [ ] Étant donné un balayage des mots de passe qui échoue, alors l'image de la fenêtre est refusée (FR-42).
 

@@ -29,6 +29,10 @@ const gnome = @import("linux/gnome/desktop.zig");
 const shell = @import("linux/gnome/shell.zig");
 const gnome_displays = @import("linux/gnome/displays.zig");
 const atspi = @import("linux/atspi/access.zig");
+const gnome_input = @import("linux/gnome/input.zig");
+const killswitch = @import("linux/gnome/killswitch.zig");
+const ei = @import("linux/wire/ei.zig");
+const sock = @import("linux/wire/sock.zig");
 
 pub const Linux = struct {
     /// Instructions and added tool descriptions of the Linux server (D7).
@@ -46,6 +50,19 @@ pub const Linux = struct {
     refused: ?[]const u8 = null,
     /// What this system offers (T1).
     caps: capabilities.Table = .{},
+    /// How the running `type` sends its text (US-092, decision 0014 D9):
+    /// through the layout's keys, or, when the layout lacks one of its
+    /// characters, all of it through the Shell's input method, so that
+    /// one queue keeps its order. Cleared with the gap.
+    text_route: enum { keys, input_method } = .keys,
+    /// Characters and keys the running tool sent, for the interruption
+    /// message.
+    typed: u32 = 0,
+    text_buf: [384]u8 = undefined,
+    /// Return and Tab keys of the input method's route that the client did
+    /// not answer within the extension's 150 ms (a field that reports no
+    /// surrounding text); the selftest reads it.
+    keys_unanswered: u32 = 0,
     /// libxkbcommon, loaded at start (P7): without it, no keyboard.
     xkb: ?xkb.Lib = null,
     /// Window handles of the session, by compositor id (D7). Without a
@@ -74,6 +91,13 @@ pub const Linux = struct {
     scan: display.SecretScan = .failed,
     /// Scratch of the password scan, kept until the next scan.
     scan_arena: std.heap.ArenaAllocator,
+    /// Real mouse and keyboard (EP-024), opened at the first input action.
+    input: ?*gnome_input.Input = null,
+    /// The physical kill switch (US-094): without it no input goes out
+    /// (FR-53).
+    kill: ?*killswitch.KillSwitch = null,
+    /// `startIndicator` was called: the kill switch shows the label.
+    label: bool = false,
 
     pub const Options = struct {
         /// The library dlopen loads for keyboard layouts.
@@ -159,6 +183,12 @@ pub const Linux = struct {
     pub const policy_rules: []const core.policy.Rule = &@import("linux/policy_rules.zig").rules;
 
     pub fn deinit(self: *Linux) void {
+        self.stopKillSwitch();
+        if (self.input) |in| {
+            in.deinit();
+            self.gpa.destroy(in);
+        }
+        self.input = null;
         if (self.xkb) |lib| _ = std.c.dlclose(lib.handle);
         if (self.gnome) |*g| g.deinit();
         if (self.access) |a| a.close();
@@ -235,6 +265,8 @@ pub const Linux = struct {
     pub fn clearGap(self: *Linux) void {
         self.missing = null;
         self.refused = null;
+        self.text_route = .keys;
+        self.typed = 0;
     }
 
     /// Whether the running tool reached a method not implemented yet: its
@@ -260,15 +292,212 @@ pub const Linux = struct {
 
     // ---------------------------------------------------------------- input
 
-    /// Nothing can be held: no input method is implemented yet.
-    pub fn releaseAllInputs(self: *Linux) void {
+    /// The re-arm shortcut under GNOME: Ctrl+Alt+Shift+R is GNOME's screen
+    /// recorder (`show-screen-recording-ui`), which Mutter will not let
+    /// anyone grab again (decision 0014, Arthur's answer of 2026-11-22).
+    pub const gnome_rearm: keys.Combo = .{ .mods = .{ .ctrl = true, .alt = true, .shift = true }, .key = .{ .char = 'n' } };
+
+    /// The default re-arm shortcut of this session (`--rearm-key` names
+    /// another).
+    pub fn defaultRearm(self: *const Linux) keys.Combo {
+        return if (self.detected.family == .gnome) gnome_rearm else core.control.default_rearm;
+    }
+
+    /// FR-59: the refusal of input and capture on a locked screen, worded
+    /// as the Windows one of an inactive session.
+    pub const locked_text = "Injection refusée par GNOME (écran verrouillé ou session inactive) : réessaie quand le bureau est accessible.";
+
+    /// The label is the extension's, shown by the kill switch's thread from
+    /// the control state (US-094).
+    pub fn startIndicator(self: *Linux, control: *core.control.Control, rearm: keys.Combo) void {
+        _ = .{ control, rearm };
+        self.label = true;
+    }
+
+    pub fn stopIndicator(self: *Linux) void {
         _ = self;
     }
 
-    pub fn sendMouse(self: *Linux, events: []const input.MouseEvent) input.InputError!void {
-        _ = events;
-        self.gap("sendMouse");
+    /// Starts the GNOME kill switch's thread (US-094). Other families have
+    /// none yet: their input stays refused (FR-53).
+    pub fn startKillSwitch(self: *Linux, control: *core.control.Control, rearm: keys.Combo) void {
+        if (self.gnome == null or self.kill != null) return;
+        const in = self.inputOf() orelse return;
+        const ks = self.gpa.create(killswitch.KillSwitch) catch return;
+        in.epoch = &control.epoch;
+        ks.init(self.gpa, self.io, self.session.?, control, in, rearm, self.label);
+        ks.start() catch |e| {
+            std.debug.print("neo-compute: kill switch unavailable ({t}): real input is refused\n", .{e});
+            self.gpa.destroy(ks);
+            return;
+        };
+        // Read before each event (US-094): a trip, a lock or a lost
+        // subscription stops an action between two of its events.
+        in.cancel = &control.cancel;
+        in.locked = &ks.locked;
+        in.armed = &ks.armed;
+        self.kill = ks;
+    }
+
+    pub fn stopKillSwitch(self: *Linux) void {
+        const ks = self.kill orelse return;
+        if (self.input) |in| {
+            in.locked = null;
+            in.armed = null;
+        }
+        ks.deinit();
+        self.gpa.destroy(ks);
+        self.kill = null;
+    }
+
+    /// A pause the kill switch set itself: while the extension is gone,
+    /// input answers why (P1).
+    pub fn pausedMessage(self: *Linux) ?[]const u8 {
+        const ks = self.kill orelse return null;
+        // A lock disables the extension (unlock-dialog mode): the lock is
+        // what the user must hear of.
+        if (ks.locked.load(.acquire)) return locked_text;
+        return if (ks.lost.load(.acquire)) detect.no_kill_switch else null;
+    }
+
+    fn inputOf(self: *Linux) ?*gnome_input.Input {
+        if (self.input) |in| return in;
+        const env = self.session orelse return null;
+        const in = self.gpa.create(gnome_input.Input) catch return null;
+        in.* = .init(self.gpa, self.io, env, self.xkb);
+        self.input = in;
+        return in;
+    }
+
+    /// Whether the screen is locked: the kill switch follows
+    /// ActiveChanged; without it, the Shell is asked.
+    fn screenLocked(self: *Linux) bool {
+        if (self.kill) |ks| return ks.locked.load(.acquire);
+        const g = if (self.gnome) |*g| g else return false;
+        return g.screenLocked() orelse false;
+    }
+
+    /// The input of capability `c`, or null with the refusal set: no
+    /// extension (P1), no kill switch subscribed (FR-53), a locked screen
+    /// (FR-59).
+    fn inputFor(self: *Linux, c: capabilities.Cap) ?*gnome_input.Input {
+        _ = self.desktop(c) orelse {
+            if (self.refused == null) self.gap("input");
+            return null;
+        };
+        const ks = self.kill orelse {
+            self.refused = detect.no_kill_switch;
+            return null;
+        };
+        // Locking disables the extension too (the unlock-dialog session
+        // mode): the lock is named first.
+        if (ks.locked.load(.acquire)) {
+            self.refused = locked_text;
+            return null;
+        }
+        if (!ks.armed.load(.acquire)) {
+            self.refused = detect.no_kill_switch;
+            return null;
+        }
+        return self.inputOf();
+    }
+
+    /// Where a new session's priming motion goes: where the pointer is.
+    fn primeAt(self: *Linux, in: *gnome_input.Input) ?[2]f32 {
+        if (!in.needsPrime()) return null;
+        return self.gnome.?.pointerLogical();
+    }
+
+    /// The refusal a failed input call leaves.
+    fn inputFailed(self: *Linux, in: *gnome_input.Input, e: input.InputError) input.InputError {
+        if (e == error.Unmappable) return e;
+        if (self.refused == null) self.refused = switch (in.fail) {
+            .none, .closed => gnome_input.closed_text,
+            .open => gnome_input.open_failed_text,
+            .suspended => ei.suspended_text,
+            .keymap => gnome_input.keymap_text,
+            // The dispatcher answers a trip with the pause; a lock or a
+            // lost extension names itself.
+            .halted => self.pausedMessage() orelse core.control.paused_message,
+        };
         return error.InputBlocked;
+    }
+
+    /// FR-07, US-093: every held key and button released through EI, then
+    /// the session stopped.
+    pub fn releaseAllInputs(self: *Linux) void {
+        if (self.input) |in| in.releaseAll();
+    }
+
+    /// Real pointer events through EI (US-090): physical pixels become
+    /// stage points (logical, A29).
+    pub fn sendMouse(self: *Linux, events: []const input.MouseEvent) input.InputError!void {
+        const in = self.inputFor(.pointer) orelse return error.InputBlocked;
+        const g = &self.gnome.?;
+        var buf: [16]gnome_input.Input.Mouse = undefined;
+        var n: usize = 0;
+        for (events, 0..) |e, i| {
+            if (n == buf.len) {
+                in.mouse(buf[0..n], self.primeAt(in)) catch |err| return self.inputFailed(in, err);
+                n = 0;
+            }
+            const m: gnome_input.Input.Mouse = switch (e) {
+                .move => |p| .{ .move = g.toLogical(p) orelse {
+                    self.gnomeFailed(g, .pointer);
+                    if (self.refused == null) self.refused = gnome_displays.unresponsive;
+                    return error.InputBlocked;
+                } },
+                .down => |b| .{ .down = b },
+                .up => |b| .{ .up = b },
+                .wheel => |w| .{ .wheel = .{ .horizontal = w.horizontal, .clicks = w.clicks } },
+            };
+            // The first motion of an action without a held button goes
+            // alone and is read back before any button: Mutter applies GNOME's pointer barriers to EI's
+            // absolute motions, and from a pointer on the hot corner's one
+            // axis stays (measured from (0, 0): (192, 135) read (0, 135)).
+            if (i == 0 and m == .move and !in.buttonHeld()) {
+                try self.sendChecked(in, m.move);
+                continue;
+            }
+            buf[n] = m;
+            n += 1;
+        }
+        if (n > 0) in.mouse(buf[0..n], self.primeAt(in)) catch |err| return self.inputFailed(in, err);
+    }
+
+    /// Logical pixels below a display's top-left corner where a motion
+    /// leaves the hot corner without touching its barriers.
+    const hot_corner_exit = 64;
+
+    /// One motion, read back through the extension and sent once more when
+    /// the pointer stopped short of it: the second one starts off the
+    /// barriers.
+    fn sendChecked(self: *Linux, in: *gnome_input.Input, p: [2]f32) input.InputError!void {
+        const g = &self.gnome.?;
+        // On a top-left corner of a display the pointer sits against the
+        // hot corner's two barriers: a motion that pushes into one of them
+        // opens the Overview. It first slides down along the edge, which
+        // crosses neither.
+        if (g.pointerLogical()) |q| if (g.currentLayout()) |l| for (l.slice()) |m| {
+            const left: f32 = @floatFromInt(m.logical.x);
+            const top: f32 = @floatFromInt(m.logical.y);
+            if (q[0] - left < 1 and q[1] - top < 1 and q[0] >= left and q[1] >= top) {
+                in.mouse(&.{.{ .move = .{ q[0], top + hot_corner_exit } }}, self.primeAt(in)) catch |err| return self.inputFailed(in, err);
+                break;
+            }
+        };
+        for (0..2) |_| {
+            in.mouse(&.{.{ .move = p }}, self.primeAt(in)) catch |err| return self.inputFailed(in, err);
+            // Mutter applies a motion well under a millisecond after it;
+            // the readback waits 20 ms at most.
+            const until = sock.nowNs() + 20 * std.time.ns_per_ms;
+            while (true) {
+                const q = g.pointerLogical() orelse return;
+                if (@abs(q[0] - p[0]) <= 1 and @abs(q[1] - p[1]) <= 1) return;
+                if (sock.nowNs() >= until) break;
+                self.io.sleep(.fromMilliseconds(1), .awake) catch {};
+            }
+        }
     }
 
     /// `global.get_pointer()` converted to physical pixels (US-084), never
@@ -292,24 +521,123 @@ pub const Linux = struct {
         return error.InputBlocked;
     }
 
+    /// A key or a combination through the layout the EI keyboard publishes
+    /// (US-091).
     pub fn keyCombo(self: *Linux, combo: keys.Combo, action: input.KeyAction) input.InputError!void {
-        _ = .{ combo, action };
         try self.needKeyboard();
-        self.gap("keyCombo");
-        return error.InputBlocked;
+        const in = self.inputFor(.keyboard) orelse return error.InputBlocked;
+        // The Return of a text on the input method's route keeps its place
+        // behind the text before it.
+        if (self.text_route == .input_method and action == .tap and !combo.mods.any() and combo.key == .key and combo.key.key == .enter)
+            return self.viaInputMethod('\n');
+        in.combo(combo, action, self.primeAt(in)) catch |e| return self.inputFailed(in, e);
+        self.typed += 1;
     }
 
+    /// A pause after each character: the kill switch's Escape and the
+    /// application's own reading keep up with the keys.
+    pub const type_pace_ns = 2 * std.time.ns_per_ms;
+
+    /// The pause at the end point of `left_click_drag` before the release.
+    /// GTK 4 under Mutter dropped nothing in 10 of 20 drags released right
+    /// after the last motion, and in none of 60 after a pause of 10 to
+    /// 50 ms (decision 0014, EP-024 measures): the drag Mutter starts must
+    /// reach the target before the button goes up.
+    pub const drag_dwell_ns = 50 * std.time.ns_per_ms;
+
+    /// One character: through the layout, or through the Shell's input
+    /// method when `checkText` chose that route for the whole text, or for
+    /// the one character `key` names outside the layout.
     pub fn typeText(self: *Linux, units: []const u16) input.InputError!void {
-        _ = units;
         try self.needKeyboard();
-        self.gap("typeText");
-        return error.InputBlocked;
+        const in = self.inputFor(.keyboard) orelse return error.InputBlocked;
+        var it = std.unicode.Utf16LeIterator.init(units);
+        while (it.nextCodepoint() catch return error.Unmappable) |cp| {
+            if (self.text_route == .keys) {
+                if (in.char(cp, self.primeAt(in))) |_| {
+                    self.typed += 1;
+                    continue;
+                } else |e| if (e != error.Unmappable) return self.inputFailed(in, e);
+            }
+            try self.viaInputMethod(cp);
+        }
     }
 
+    /// One character committed, or a Return or a Tab forwarded, through
+    /// the Shell's input method: never an EI key, which IBus would hand on
+    /// after the commits that follow it (decision 0014, A26 bis).
+    fn viaInputMethod(self: *Linux, cp: u21) input.InputError!void {
+        const g = &self.gnome.?;
+        var buf: [4]u8 = undefined;
+        const key: ?[2]u32 = switch (cp) {
+            '\n' => .{ 0xff0d, 28 },
+            '\t' => .{ 0xff09, 15 },
+            else => null,
+        };
+        const status = if (key) |k| blk: {
+            const got = g.forwardKey(k[0], k[1]) orelse break :blk null;
+            if (!got[1]) self.keys_unanswered += 1;
+            break :blk got[0];
+        } else g.commitText(buf[0 .. std.unicode.utf8Encode(cp, &buf) catch return error.Unmappable]);
+        const s = status orelse {
+            self.gnomeFailed(g, .text);
+            return error.InputBlocked;
+        };
+        if (s != .ready) {
+            self.refused = self.textStopped(s);
+            return error.InputBlocked;
+        }
+        self.typed += 1;
+    }
+
+    /// Why the input method takes no text (FR-06: the cause, then what to
+    /// do).
+    fn textCause(status: shell.TextInput) []const u8 {
+        return switch (status) {
+            .no_field => "aucun champ de texte Wayland n'a le focus de saisie (un bouton, une zone de dessin, une application X11) : clique dans un champ de texte, ou tape seulement les caractères de la disposition",
+            .shell => "l'interface de GNOME Shell a le focus (vue d'ensemble, menu ou dialogue) : ferme-la, puis relance type",
+            .no_window => "aucune fenêtre n'a le focus : appelle window_focus, puis relance type",
+            .moved => "le champ a changé pendant l'envoi du dernier caractère, qui a pu arriver ailleurs : vérifie le champ avant de relancer type",
+            else => "la méthode de saisie de GNOME Shell refuse le texte : relance type",
+        };
+    }
+
+    fn textStopped(self: *Linux, status: shell.TextInput) []const u8 {
+        const cause = textCause(status);
+        const text = if (self.typed == 0)
+            std.fmt.bufPrint(&self.text_buf, "Caractères absents de la disposition active, et {s}. Aucune touche envoyée.", .{cause})
+        else
+            std.fmt.bufPrint(&self.text_buf, "Saisie interrompue après {d} caractère{s} : {s}. Le reste du texte n'a pas été envoyé.", .{ self.typed, if (self.typed > 1) "s" else "", cause });
+        return text catch "Saisie interrompue : la méthode de saisie de GNOME Shell refuse le texte. Le reste du texte n'a pas été envoyé.";
+    }
+
+    /// FR-51, US-091, US-092: before any key, a text the active layout
+    /// covers goes through its keys; a text with a character it lacks goes
+    /// whole through the Shell's input method, once it has a client's
+    /// field to reach. Null when the text may go; the refusal otherwise.
+    pub fn checkText(self: *Linux, arena: std.mem.Allocator, text: []const u8) ?[]const u8 {
+        if (!self.caps.keyboard) return null;
+        const in = self.inputFor(.keyboard) orelse return null;
+        const m = in.missing(arena, text) orelse return null;
+        if (self.caps.refusalOf(.text)) |why|
+            return std.fmt.allocPrint(arena, "Caractères absents de la disposition {s} : {s}. {s}", .{ m.layout, m.chars, why }) catch why;
+        const g = &self.gnome.?;
+        const status = g.textInput() orelse {
+            self.gnomeFailed(g, .text);
+            return self.refused orelse "La méthode de saisie de GNOME Shell ne répond pas. Aucune touche envoyée.";
+        };
+        if (status == .ready) {
+            self.text_route = .input_method;
+            return null;
+        }
+        return std.fmt.allocPrint(arena, "Caractères absents de la disposition {s} : {s}, et {s}. Aucune touche envoyée.", .{ m.layout, m.chars, textCause(status) }) catch "Caractères absents de la disposition active. Aucune touche envoyée.";
+    }
+
+    /// No UIPI under Linux: every window of the session takes input. A
+    /// window of another uid is refused by US-119.
     pub fn targetAt(self: *Linux, point: ?[2]i32) input.Target {
-        _ = point;
-        self.gap("targetAt");
-        return .elevated;
+        _ = .{ self, point };
+        return .ok;
     }
 
     // ---------------------------------------------------------------- displays and capture
@@ -351,18 +679,30 @@ pub const Linux = struct {
 
     pub fn capture(self: *Linux, index: usize, arena: std.mem.Allocator) display.CaptureResult {
         _ = .{ index, arena };
+        if (self.screenLocked()) {
+            self.refused = locked_text;
+            return .{ .failed = locked_text };
+        }
         self.gap("capture");
         return .{ .failed = "unavailable" };
     }
 
     pub fn changes(self: *Linux, index: usize, arena: std.mem.Allocator, area: ?display.Rect) display.CaptureResult {
         _ = .{ index, arena, area };
+        if (self.screenLocked()) {
+            self.refused = locked_text;
+            return .{ .failed = locked_text };
+        }
         self.gap("changes");
         return .{ .failed = "unavailable" };
     }
 
     pub fn captureWindow(self: *Linux, handle: u64) display.WindowCapture {
         if (!self.known(handle)) return .closed;
+        if (self.screenLocked()) {
+            self.refused = locked_text;
+            return .failed;
+        }
         self.gap("captureWindow");
         return .failed;
     }
@@ -945,6 +1285,8 @@ test {
     _ = @import("linux/gnome/input_probe.zig");
     if (@import("build_options").test_hooks) _ = @import("linux/gnome/uinput.zig");
     _ = @import("linux/gnome/instrument.zig");
+    _ = gnome_input;
+    _ = killswitch;
     _ = @import("linux/atspi/roles.zig");
     _ = @import("linux/atspi/refs.zig");
     _ = @import("linux/atspi/events.zig");

@@ -95,12 +95,83 @@
     </method>
     <!--
       A physical device (a non-empty device node) became the last input
-      device: kind is pointer or key, seq the new InputState seq.
+      device: kind is pointer or key, seq the new InputState seq, time_ms
+      the Clutter time of the event (CLOCK_MONOTONIC, ms), x and y the
+      pointer then (stage coordinates): the kill switch measures a physical
+      motion from where the server last put the pointer (US-094).
     -->
     <signal name="PhysicalInput">
       <arg name="kind" type="s"/>
       <arg name="device" type="s"/>
       <arg name="seq" type="t"/>
+      <arg name="time_ms" type="t"/>
+      <arg name="x" type="i"/>
+      <arg name="y" type="i"/>
     </signal>
+    <!--
+      The re-arm shortcut of the kill switch (US-094, FR-12), an
+      accelerator in Mutter's syntax (<Control><Alt><Shift>n), grabbed
+      through global.display.grab_accelerator for the caller's connection
+      and released when it goes; an empty one releases it. ok is false when
+      Mutter refuses the grab (a shortcut GNOME already binds).
+    -->
+    <method name="SetRearm">
+      <arg name="accelerator" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+    </method>
+    <!--
+      The shortcut was pressed on a physical keyboard (its source device
+      has a device node): seq counts such presses. A press from an
+      injected keyboard (EI) emits nothing.
+    -->
+    <signal name="Rearm">
+      <arg name="seq" type="t"/>
+    </signal>
+    <!--
+      The control label (US-094): a St.Label in Main.layoutManager.uiGroup,
+      neither reactive nor focusable, so a click reaches the window below.
+      state is hidden, acting or paused; text is what it shows. Hidden
+      again when the caller's connection goes.
+    -->
+    <method name="SetIndicator">
+      <arg name="state" type="s" direction="in"/>
+      <arg name="text" type="s" direction="in"/>
+    </method>
+    <!--
+      Text outside the keyboard layout (US-092, decision 0014 D9): it goes
+      to the focused field through the Shell's input method, as IBus
+      delivers a composed character (text-input-v3), never as keys.
+      status: 0 ready (or done), 1 no text field has the input method's
+      focus (a button, a canvas, an X11 window), 2 the Shell's own UI has
+      the key focus (overview, menu, dialog), 3 no window has the focus,
+      4 the field changed while the text was on its way. TextInput only
+      reads the status.
+    -->
+    <method name="TextInput">
+      <arg name="status" type="u" direction="out"/>
+    </method>
+    <!--
+      Commits text to the focused field. The reply comes once Mutter has
+      sent its text-input done: a client applies one commit per done, so
+      the next commit never replaces this one.
+    -->
+    <method name="CommitText">
+      <arg name="text" type="s" direction="in"/>
+      <arg name="status" type="u" direction="out"/>
+    </method>
+    <!--
+      Presses and releases a key (an X keysym and its evdev code) through
+      the input method's queue, behind the text committed before it: a
+      Return or a Tab of the same text keeps its place. The reply comes
+      once the client has answered the key (acked: its surrounding text
+      changed, or the field lost the focus), 150 ms at most, so that the
+      next commit cannot pass a key the client queued.
+    -->
+    <method name="ForwardKey">
+      <arg name="keysym" type="u" direction="in"/>
+      <arg name="code" type="u" direction="in"/>
+      <arg name="status" type="u" direction="out"/>
+      <arg name="acked" type="b" direction="out"/>
+    </method>
   </interface>
 </node>
