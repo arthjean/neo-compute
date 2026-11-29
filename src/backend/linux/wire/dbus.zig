@@ -1153,6 +1153,14 @@ pub const Connection = struct {
         }
     }
 
+    /// Whether a whole message waits in this process (the inbox, or the
+    /// bytes already read): a wait on the socket would not see it.
+    pub fn buffered(c: *Connection) bool {
+        if (c.inbox.items.len > 0) return true;
+        const len = (messageLength(c.rx.items, &c.problem) catch return true) orelse return false;
+        return c.rx.items.len >= len;
+    }
+
     /// The next message other than a reply (a signal, or a call to this
     /// connection), from the inbox first; null at the deadline. A late
     /// reply to a call that timed out is dropped on the way.

@@ -4,7 +4,7 @@
 //! extension classified:
 //!
 //! - the kill switch's unit, each switch of the last input device
-//!   (InputStats, InputState's sequence, PhysicalInput);
+//!   (InputStats, InputState's sequence, the input channel's records);
 //! - in a build with test hooks, each event, counted by a Clutter event
 //!   filter during the probe only (EventCounts);
 //! - the devices of the seat, compared with the kernel's
@@ -15,7 +15,7 @@
 //! whose events take the path of the user's own (evdev, libinput, Mutter).
 //! Each of their 60 gestures follows an injected event, so it must switch
 //! the last device to a physical one: the probe times each from its write
-//! to the PhysicalInput signal, against the 50 ms of FR-07.
+//! to its record on the input channel, against the 50 ms of FR-07.
 //!
 //! `--panel` sends the injected moves over the Shell's top bar, where no
 //! client receives them. Measured on Arthur's session (decision 0014,
@@ -33,6 +33,7 @@ const dbus = @import("../wire/dbus.zig");
 const sock = @import("../wire/sock.zig");
 const proc = @import("../common/proc.zig");
 const shell = @import("shell.zig");
+const channel = @import("channel.zig");
 const extension = @import("extension.zig");
 const injector = @import("injector.zig");
 const instrument = @import("instrument.zig");
@@ -134,6 +135,8 @@ const Probe = struct {
     panel: bool = false,
     bus: dbus.Connection = undefined,
     peer: shell.Peer = undefined,
+    /// The extension's input channel, as the kill switch has one.
+    chan: channel.Channel = .{},
     owner_buf: [64]u8 = undefined,
     remote_name: []const u8 = "",
     remote_text: []const u8 = "",
@@ -180,9 +183,9 @@ const Probe = struct {
             }
         };
 
-        // From the verified extension only: anyone may send a signal.
-        const rule = try std.fmt.allocPrint(p.a, "type='signal',sender='{s}',interface='{s}',member='PhysicalInput'", .{ p.peer.dest, shell.bus_name });
-        try p.bus.addMatch(p.a, rule, 1000);
+        // The channel takes the Shell's records only.
+        p.chan = try channel.Channel.open(p.a, p.peer, try p.bus.pidOf(p.a, p.peer.dest, 1000));
+        defer p.chan.close();
         try shell.resetInputStats(p.a, p.peer);
         const seq0 = (try shell.inputState(p.a, p.peer)).seq;
         if (comptime extension.has_test_hooks) try p.countEvents(true);
@@ -274,13 +277,13 @@ const Probe = struct {
         if (p.use_uinput) {
             const gestures = kernel.moves + kernel.taps;
             if (to_uinput != gestures) v.fail("des gestes uinput n'ont pas fait de changement physique");
-            if (missed > 0) v.fail("des gestes uinput sans signal PhysicalInput en 200 ms");
+            if (missed > 0) v.fail("des gestes uinput sans enregistrement sur le canal d'entrée en 200 ms");
             std.mem.sort(u64, latencies, {}, std.sort.asc(u64));
             if (latencies.len > 0) {
                 const p50 = latencies[latencies.len / 2];
                 const p95 = latencies[@min(latencies.len - 1, (latencies.len * 95 + 99) / 100 - 1)];
                 const max = latencies[latencies.len - 1];
-                try out.print("Latence geste uinput -> PhysicalInput : p50 {d:.2} ms, p95 {d:.2} ms, max {d:.2} ms sur {d} (budget {d} ms) ; {d} sans signal\n", .{ ms(p50), ms(p95), ms(max), latencies.len, budget_ms, missed });
+                try out.print("Latence geste uinput -> canal d'entrée : p50 {d:.2} ms, p95 {d:.2} ms, max {d:.2} ms sur {d} (budget {d} ms) ; {d} sans enregistrement\n", .{ ms(p50), ms(p95), ms(max), latencies.len, budget_ms, missed });
                 if (p95 >= budget_ms * std.time.ns_per_ms) v.fail("latence p95 au-dessus de 50 ms");
             }
         } else if (physical == 0) v.fail("aucun geste physique vu : bouge la souris et tape pendant la sonde");
@@ -365,7 +368,7 @@ const Kernel = struct {
     }
 
     /// One gesture, alternately a 3 px motion and an F15 tap; the time from
-    /// its write to its PhysicalInput signal, or null after 200 ms.
+    /// its write to its record on the input channel, or null after 200 ms.
     fn gesture(k: *Kernel, p: *Probe) !?u64 {
         const t0 = sock.nowNs();
         const name = if ((k.moves + k.taps) % 2 == 0) blk: {
@@ -383,10 +386,9 @@ const Kernel = struct {
             const now = sock.nowNs();
             if (now >= deadline) return null;
             const left: u32 = @intCast(@max(1, (deadline - now) / std.time.ns_per_ms));
-            const m = (try p.bus.waitSignal(p.a, dbus.ifaces.org_neocompute_Shell1.PhysicalInput, null, left)) orelse return null;
-            const sig = m.read(shell.Physical) catch continue;
-            // The user's own gestures signal too: only ours are timed.
-            if (std.mem.eql(u8, sig[1], name)) return sock.nowNs() - t0;
+            const rec = (p.chan.next(left) catch return error.Disconnected) orelse return null;
+            // The user's own gestures are recorded too: only ours are timed.
+            if (rec == .physical and std.mem.eql(u8, rec.physical.device, name)) return sock.nowNs() - t0;
         }
     }
 

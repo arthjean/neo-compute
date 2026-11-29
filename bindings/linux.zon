@@ -82,7 +82,7 @@
             .source = "neocompute",
             .file = "org.neocompute.Shell1.xml",
             .interface = "org.neocompute.Shell1",
-            .members = .{ "Version", "ListWindows", "Activate", "Place", "SetState", "Close", "Pointer", "Monitors", "InputStats", "ResetInputStats", "InputState", "Devices", "PhysicalInput", "SetRearm", "SetIndicator", "Rearm", "TextInput", "CommitText", "ForwardKey" },
+            .members = .{ "Version", "ListWindows", "Activate", "Place", "SetState", "Close", "Pointer", "Monitors", "InputStats", "ResetInputStats", "InputState", "Devices", "OpenInputChannel", "SetRearm", "SetIndicator", "TextInput", "CommitText", "ForwardKey" },
         },
         .{
             .source = "neocompute",
@@ -92,6 +92,12 @@
         },
         // AT-SPI (EP-023): the accessibility bus, its registry and the
         // interfaces of the elements the backend reads and acts on.
+        .{
+            .source = "introspected",
+            .file = "org.freedesktop.DBus.Monitoring.xml",
+            .interface = "org.freedesktop.DBus.Monitoring",
+            .members = .{"BecomeMonitor"},
+        },
         .{
             .source = "introspected",
             .file = "org.a11y.Bus.xml",

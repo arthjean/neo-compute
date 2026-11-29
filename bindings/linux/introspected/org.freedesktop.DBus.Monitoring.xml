@@ -1,0 +1,14 @@
+<!-- Introspection of org.freedesktop.DBus /org/freedesktop/DBus, recorded from dbus-daemon 1.16.4 (`zig build session -- gnome`):
+     gdbus introspect --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --xml
+     GLib's gio/dbus-daemon.xml declares org.freedesktop.DBus alone. Only org.freedesktop.DBus.Monitoring is kept:
+     the input-private selftest becomes a monitor to prove that no input data crosses the bus (US-094). -->
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.freedesktop.DBus.Monitoring">
+    <method name="BecomeMonitor">
+      <arg direction="in" type="as"/>
+      <arg direction="in" type="u"/>
+    </method>
+  </interface>
+</node>

@@ -25,6 +25,7 @@ const display = core.display;
 const dbus = @import("../wire/dbus.zig");
 const sock = @import("../wire/sock.zig");
 const shell = @import("shell.zig");
+const channel = @import("channel.zig");
 const extension = @import("extension.zig");
 const setup = @import("setup.zig");
 const dconf = @import("dconf.zig");
@@ -461,9 +462,11 @@ pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.
     };
     if (real_session and physical_devices == 0) return r.fail("input-classify", "your seat lists no device with a node", .{});
     if (comptime extension.has_test_hooks) instrument.countEvents(a, peer, true) catch |e| return r.fail("input-classify", "CountEvents: {t} {s}", .{ e, bus.errorText() });
-    // From the verified extension only: anyone may send a signal.
-    const rule = std.fmt.allocPrint(a, "type='signal',sender='{s}',interface='{s}',member='PhysicalInput'", .{ peer.dest, shell.bus_name }) catch return;
-    bus.addMatch(a, rule, 1000) catch |e| return r.fail("input-classify", "AddMatch: {t}", .{e});
+    // The kill switch's channel, as the kill switch opens it: the Shell's
+    // records only.
+    const shell_pid = bus.pidOf(a, peer.dest, 1000) catch |e| return r.fail("input-classify", "GetConnectionUnixProcessID: {t}", .{e});
+    var chan = channel.Channel.open(a, peer, shell_pid) catch |e| return r.fail("input-classify", "OpenInputChannel: {t} {s}", .{ e, bus.errorText() });
+    defer chan.close();
 
     var why: []const u8 = "";
     var inj = Injector.open(gpa, &bus, &why) orelse return r.fail("input-classify", "EI: {s}", .{why});
@@ -529,11 +532,9 @@ pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.
         injected_switches += d.count;
     }
     if (injected_switches == 0) return r.fail("input-classify", "no injected input reached the classification", .{});
-    // Nothing physical was signalled.
-    if (bus.waitSignal(a, dbus.ifaces.org_neocompute_Shell1.PhysicalInput, null, 100) catch null) |m| {
-        const sig = m.read(shell.Physical) catch .{ "?", "?", 0, 0, 0, 0 };
-        return r.fail("input-classify", "PhysicalInput signalled for injected input ({s}, {s})", .{ sig[0], sig[1] });
-    }
+    // Nothing physical was recorded.
+    if (chan.next(100) catch return r.fail("input-classify", "the input channel ended", .{})) |rec| if (rec == .physical)
+        return r.fail("input-classify", "a physical input recorded for injected input ({t}, {s})", .{ rec.physical.kind, rec.physical.device });
     const seq_injected = (shell.inputState(a, peer) catch |e| return r.fail("input-classify", "InputState: {t}", .{e})).seq;
     if (seq_injected != seq_before) return r.fail("input-classify", "injected input moved the physical sequence from {d} to {d}", .{ seq_before, seq_injected });
     if (comptime extension.has_test_hooks) {
@@ -557,26 +558,27 @@ pub fn inputControl(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.
             return r.fail("input-classify", "your session accepted a simulated gesture", .{});
         } else |_| if (!std.mem.eql(u8, bus.errorName(), "org.freedesktop.DBus.Error.AccessDenied"))
             return r.fail("input-classify", "SimulatePhysical: {s} {s}", .{ bus.errorName(), bus.errorText() });
-        return r.ok("input-classify", "{d} injected device switches, none physical, no PhysicalInput, sequence unchanged; {d} devices of your seat with a node; a simulated gesture refused ({s}); cursor_position within {d} px of the EI pointer", .{ injected_switches, physical_devices, bus.errorText(), worst });
+        return r.ok("input-classify", "{d} injected device switches, none physical, no physical record, sequence unchanged; {d} devices of your seat with a node; a simulated gesture refused ({s}); cursor_position within {d} px of the EI pointer", .{ injected_switches, physical_devices, bus.errorText(), worst });
     }
-    if (comptime extension.has_test_hooks) if (simulatedGestures(a, &bus, peer, seq_before)) |failure| return r.fail("input-classify", "{s}", .{failure});
-    r.ok("input-classify", "{d} injected device switches, none physical, no PhysicalInput, sequence unchanged; 2 simulated gestures signalled physical, each with the next sequence; cursor_position within {d} px of the EI pointer", .{ injected_switches, worst });
+    if (comptime extension.has_test_hooks) if (simulatedGestures(a, &bus, peer, &chan, seq_before)) |failure| return r.fail("input-classify", "{s}", .{failure});
+    r.ok("input-classify", "{d} injected device switches, none physical, no physical record, sequence unchanged; 2 simulated gestures recorded physical on the input channel, each with the next sequence; cursor_position within {d} px of the EI pointer", .{ injected_switches, worst });
 }
 
-/// Two simulated gestures (P12), each signalled physical; the failure.
-fn simulatedGestures(a: Allocator, bus: *dbus.Connection, peer: shell.Peer, seq_before: u64) ?[]const u8 {
+/// Two simulated gestures (P12), each recorded physical; the failure.
+fn simulatedGestures(a: Allocator, bus: *dbus.Connection, peer: shell.Peer, chan: *channel.Channel, seq_before: u64) ?[]const u8 {
     const t = dbus.ifaces.org_neocompute_Shell1_Test;
     for ([_][]const u8{ "pointer", "key" }, 1..) |kind, n| {
         _ = bus.callTyped(a, peer.dest, shell.object_path, t.SimulatePhysical, .{kind}, struct {}, 1000) catch |e|
             return std.fmt.allocPrint(a, "SimulatePhysical {s}: {t} {s} {s}", .{ kind, e, bus.errorName(), bus.errorText() }) catch "SimulatePhysical failed";
-        const m = (bus.waitSignal(a, dbus.ifaces.org_neocompute_Shell1.PhysicalInput, null, 1000) catch null) orelse
-            return std.fmt.allocPrint(a, "no PhysicalInput after a simulated {s}", .{kind}) catch "no PhysicalInput";
-        const sig = m.read(shell.Physical) catch return "PhysicalInput unreadable";
-        if (!std.mem.eql(u8, sig[0], kind)) return std.fmt.allocPrint(a, "PhysicalInput kind {s}, want {s}", .{ sig[0], kind }) catch "PhysicalInput kind";
-        // The signal carries the sequence InputState then gives.
+        const rec = (chan.next(1000) catch return "the input channel ended") orelse
+            return std.fmt.allocPrint(a, "no record after a simulated {s}", .{kind}) catch "no record";
+        if (rec != .physical) return "a re-arm record for a simulated gesture";
+        const v = rec.physical;
+        if (!std.mem.eql(u8, @tagName(v.kind), kind)) return std.fmt.allocPrint(a, "record kind {t}, want {s}", .{ v.kind, kind }) catch "record kind";
+        // The record carries the sequence InputState then gives.
         const state = shell.inputState(a, peer) catch return "InputState failed";
-        if (sig[2] != seq_before + n or state.seq != sig[2] or state.last_ms == 0)
-            return std.fmt.allocPrint(a, "sequence after simulated {s}: signal {d}, InputState {d} at {d} ms, want {d}", .{ kind, sig[2], state.seq, state.last_ms, seq_before + n }) catch "sequence";
+        if (v.seq != seq_before + n or state.seq != v.seq or state.last_ms == 0)
+            return std.fmt.allocPrint(a, "sequence after simulated {s}: record {d}, InputState {d} at {d} ms, want {d}", .{ kind, v.seq, state.seq, state.last_ms, seq_before + n }) catch "sequence";
     }
     return null;
 }

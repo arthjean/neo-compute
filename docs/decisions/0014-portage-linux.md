@@ -387,3 +387,25 @@ Septième passe `selftest --real-session` sur ce code, le 2026-11-24 à 21:04, l
 ### Amendement du critère de réarmement de US-094 (2026-11-24)
 
 Le critère de US-094 nommait `Main.wm.addKeybinding`. Il énonce désormais le comportement attendu : l'extension prend le raccourci sans écrire aucun réglage (FR-54), seul un appui d'un périphérique physique lève la pause (FR-12), et le contrôle `kill-pause` le prouve. Le mécanisme reste `global.display.grab_accelerator` (voir plus haut). Deux raisons le font préférer : le raccourci est un paramètre du lancement (`--rearm-key`), qu'`addKeybinding` ne lirait que dans un réglage GSettings écrit par le serveur, et `accelerator-activated` nomme le périphérique de l'appui, ce qui permet de refuser un appui injecté.
+
+
+### Canal d'entrée privé du kill switch (2026-11-24)
+
+Décision d'Arthur, après une revue de sécurité du commit d'EP-024. L'extension émettait `PhysicalInput` (type d'entrée, nom du périphérique, heure, position du pointeur) et `Rearm` en signaux diffusés sur le bus de session, à chaque changement de dernier périphérique, même sans serveur lancé. La méthode `Pointer` ne répond qu'au binaire de `trusted-exe`, mais n'importe quel processus du bus lisait la même position dans le signal, alors que Wayland ne la donne à aucun client. Un envoi direct (unicast) n'aurait pas suffi : un moniteur du bus (`BecomeMonitor`, ce qu'utilise `dbus-monitor`) voit aussi les messages adressés à un seul destinataire.
+
+L'extension n'émet donc plus aucun signal :
+
+- Le kill switch crée une paire de sockets `SOCK_SEQPACKET` et en remet un bout à l'extension par `OpenInputChannel(h)`, méthode vérifiée comme les autres. Seule la réponse à cet appel passe par le bus.
+- L'extension écrit dans chaque canal ouvert un enregistrement de 32 octets par entrée physique ou par réarmement, suivi du nom du périphérique pour une entrée physique (format dans `org.neocompute.Shell1.xml`). Gio envoie avec `MSG_NOSIGNAL` : un canal fermé est une erreur, jamais un SIGPIPE qui tuerait le Shell (vérifié avec GJS 1.90.1, ainsi qu'un canal plein, qui refuse après 278 enregistrements).
+- Le bout du serveur porte `SO_PASSCRED` : le noyau joint à chaque enregistrement le pid de son émetteur, et le serveur ne garde que ceux du pid du Shell (`GetConnectionUnixProcessID` du propriétaire vérifié). Un processus qui aurait obtenu une copie du bout de l'extension ne peut donc ni réarmer ni déclencher (test unitaire dans `channel.zig`).
+- Un canal qui se ferme (extension désactivée, Shell arrêté) ou que l'extension ferme parce qu'il est plein désarme le serveur : il relâche et se met en pause, comme pour une extension perdue (P1), puis se réabonne. `NameOwnerChanged` reste en secours.
+- Le contrôle `input-private` devient moniteur du bus pendant deux mouvements physiques : aucun message de `org.neocompute.Shell1` sauf des réponses, et le kill switch comme le canal du test entendent les deux. Mesuré dans la session `gnome` du lanceur (dbus-daemon 1.16.4) : le moniteur reçoit bien une copie du descripteur passé à `OpenInputChannel`. Un réarmement écrit à travers cette copie est écarté par la vérification du pid (1 sur 1). Sans `SO_PASSCRED`, tout processus capable de surveiller le bus aurait pu réarmer le serveur.
+
+La sonde A24 (`input-probe`), `input-classify` et `kill-mouse` lisent ce canal au lieu du signal.
+
+Huitième passe `selftest --real-session`, le 2026-11-29 à 13:19, après `neo-compute setup` (lancé par Arthur) et un redémarrage, l'extension 0.1.0+e4240927 chargée ; lancée par Claude sur la délégation d'Arthur, qui ne touchait ni la souris ni le clavier (binaire Debug, SHA-256 `4af5e7c98e993740...`) : `all subtests passed`, code 0, 30 contrôles `ok` et les 14 mêmes sautés.
+
+- `input-private` : deux mouvements physiques entendus par le canal du kill switch et par celui du test ; un moniteur du bus de session (dbus-broker 37) n'a vu passer aucun message de `org.neocompute.Shell1`. dbus-broker remet lui aussi au moniteur une copie du descripteur, et le réarmement écrit à travers elle est écarté (1 sur 1).
+- `input-classify` : aucun enregistrement physique pour 18 changements de périphérique injectés, 12 périphériques à nœud dans le seat, un geste simulé refusé.
+- `kill-mouse` : 14 px logiques mettent en pause en 0,27 ms, 5 fois 3 px laissent le glisser aller au bout ; `kill-escape` : pause en 0,29 ms après 26 caractères ; `kill-pause` : le raccourci injecté par EI est ignoré, pressé sur le clavier uinput il réarme en 120,4 ms ; `indicator` `ok`.
+- `release-*` : de 0,82 à 9,89 ms (budget 50 ms) ; `mouse`, `keyboard` et `type` `ok`.

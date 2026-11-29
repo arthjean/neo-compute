@@ -37,6 +37,7 @@ const sock = @import("../wire/sock.zig");
 const xkb = @import("../wire/xkb.zig");
 const ei = @import("../wire/ei.zig");
 const shell = @import("shell.zig");
+const channel = @import("channel.zig");
 const extension = @import("extension.zig");
 const displays = @import("displays.zig");
 const killswitch = @import("killswitch.zig");
@@ -266,7 +267,7 @@ fn injectCombo(t: *T, combo: keys.Combo) ?[]const u8 {
 
 /// The controls' names, skipped together by a build without test hooks:
 /// their physical gestures are the extension's simulated ones (P12).
-const names = [_][]const u8{ "mouse", "mouse-bounds", "cursor", "a29", "mouse-buttons", "drag", "hover", "scroll", "session-closed", "keyboard", "type", "release-eof", "release-sigint", "release-sigterm", "release-sigkill", "release-cancel", "release-error", "kill-mouse", "kill-escape", "kill-pause", "indicator", "extension-lost", "type-unicode", "type-toolkits" };
+const names = [_][]const u8{ "mouse", "mouse-bounds", "cursor", "a29", "mouse-buttons", "drag", "hover", "scroll", "session-closed", "keyboard", "type", "release-eof", "release-sigint", "release-sigterm", "release-sigkill", "release-cancel", "release-error", "kill-mouse", "kill-escape", "kill-pause", "indicator", "input-private", "extension-lost", "type-unicode", "type-toolkits" };
 
 pub fn controls(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.Map, real_session: bool) void {
     if (comptime !extension.has_test_hooks) {
@@ -318,6 +319,7 @@ pub fn controls(r: *Report, gpa: Allocator, io: std.Io, map: *const Environ.Map,
     toolkitControls(&t);
     releaseControls(&t);
     killControls(&t);
+    privateControl(&t);
     if (real_session) r.skip("extension-lost", "real session: the extension is yours", .{}) else extensionLost(&t);
 }
 
@@ -1275,6 +1277,90 @@ fn errorRelease(t: *T, p: *Proc) void {
 
 // ---------------------------------------------------------------- kill switch
 
+/// `input-private` (US-094, 0014 amendment of 2026-11-24): what the kill
+/// switch hears never crosses the session bus. A monitor of the bus
+/// (`BecomeMonitor`, which sees even unicast messages) watches everything
+/// the Shell sends and every `OpenInputChannel` while two physical motions
+/// reach the kill switch's channel and one of this test: no message of
+/// `org.neocompute.Shell1` but replies. A descriptor the monitor received
+/// is a copy of this test's channel end: a record written through it
+/// comes from another process than the Shell's, and must be dropped.
+fn privateControl(t: *T) void {
+    const name = "input-private";
+    const r = t.r;
+    var mon = dbus.Connection.session(t.gpa, t.map, 1000) catch |e| return r.fail(name, "session bus: {t}", .{e});
+    defer mon.deinit();
+    const rules = [_][]const u8{
+        argsOf(t.a, "sender='{s}'", .{t.peer.dest}),
+        "type='method_call',interface='" ++ shell.bus_name ++ "',member='OpenInputChannel'",
+    };
+    _ = mon.callTyped(t.a, "org.freedesktop.DBus", "/org/freedesktop/DBus", dbus.ifaces.org_freedesktop_DBus_Monitoring.BecomeMonitor, .{ @as([]const []const u8, &rules), @as(u32, 0) }, struct {}, 1000) catch |e|
+        return r.fail(name, "BecomeMonitor: {t} {s}", .{ e, mon.errorText() });
+    const pid = t.bus.pidOf(t.a, t.peer.dest, 1000) catch |e| return r.fail(name, "GetConnectionUnixProcessID: {t}", .{e});
+    var chan = channel.Channel.open(t.a, t.peer, pid) catch |e| return r.fail(name, "OpenInputChannel: {t} {s}", .{ e, t.bus.errorText() });
+    defer chan.close();
+    const ks = t.backend.kill orelse return r.fail(name, "no kill switch", .{});
+    const seen0 = ks.seen_seq.load(.acquire);
+    // Each physical motion follows an injected one, so that it switches
+    // Mutter's last input device (one record per switch).
+    var seqs: [2]u64 = .{ 0, 0 };
+    for ([_]i32{ 3, -3 }, 0..) |dx, i| {
+        const at = shell.pointer(t.a, t.peer) catch |e| return r.fail(name, "Pointer: {t}", .{e});
+        const px = t.shot(@floatFromInt(at[0]), @floatFromInt(at[1]));
+        const moved = t.tool("mouse_move", argsOf(t.a, "{{\"coordinate\":[{d},{d}]}}", .{ px[0], px[1] }));
+        if (moved.is_error) return r.fail(name, "mouse_move: {s}", .{moved.text});
+        t.io.sleep(.fromMilliseconds(40), .awake) catch {};
+        if (t.physicalMotion(dx, 0)) |why| return r.fail(name, "{s}", .{why});
+        const deadline = sock.nowNs() + 1000 * std.time.ns_per_ms;
+        while (seqs[i] == 0) {
+            const now = sock.nowNs();
+            if (now >= deadline) return r.fail(name, "no record of physical motion {d} on this test's channel within 1 s", .{i + 1});
+            const rec = (chan.next(@intCast(@max(1, (deadline - now) / std.time.ns_per_ms))) catch return r.fail(name, "the channel ended", .{})) orelse continue;
+            if (rec == .physical and rec.physical.kind == .pointer and rec.physical.seq > seen0) seqs[i] = rec.physical.seq;
+        }
+    }
+    // The kill switch's own channel heard them too.
+    const until = sock.nowNs() + 500 * std.time.ns_per_ms;
+    while (ks.seen_seq.load(.acquire) < seqs[1] and sock.nowNs() < until) t.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    if (ks.seen_seq.load(.acquire) < seqs[1]) return r.fail(name, "the kill switch heard sequence {d}, this test's channel {d}", .{ ks.seen_seq.load(.acquire), seqs[1] });
+    // What the monitor saw meanwhile.
+    var shell_msgs: u32 = 0;
+    var calls: u32 = 0;
+    var copies: std.ArrayList(i32) = .empty;
+    defer sock.closeAll(copies.items);
+    while (mon.next(t.a, 200) catch |e| return r.fail(name, "monitor: {t}", .{e})) |m| {
+        if (m.header.kind == .call and m.header.member != null and std.mem.eql(u8, m.header.member.?, "OpenInputChannel")) {
+            calls += 1;
+            copies.appendSlice(t.a, m.fds) catch {};
+            @memset(m.fds, -1);
+            continue;
+        }
+        defer m.closeFds();
+        if (m.header.sender == null or !std.mem.eql(u8, m.header.sender.?, t.peer.dest)) continue;
+        shell_msgs += 1;
+        if (m.header.interface != null and std.mem.eql(u8, m.header.interface.?, shell.bus_name))
+            return r.fail(name, "the bus carried {t} {s} of {s} from the Shell", .{ m.header.kind, m.header.member orelse "?", shell.bus_name });
+    }
+    if (calls == 0) return r.fail(name, "the monitor saw no OpenInputChannel call: it watched nothing", .{});
+    // A copy of this test's channel end, if the bus gave the monitor one:
+    // its record comes from this process, not the Shell's.
+    var forged: []const u8 = "the monitor received no descriptor";
+    if (copies.items.len > 0) {
+        var b: [channel.record_size]u8 = @splat(0);
+        b[0] = 2;
+        std.mem.writeInt(u64, b[8..16], 1, .little);
+        var wrote: u32 = 0;
+        for (copies.items) |fd| {
+            if (std.os.linux.errno(std.os.linux.write(fd, &b, b.len)) == .SUCCESS) wrote += 1;
+        }
+        const before = chan.forged;
+        while (chan.next(50) catch null) |rec| if (rec == .rearm) return r.fail(name, "a re-arm record written through the monitor's copy was taken", .{});
+        if (wrote > 0 and chan.forged == before) return r.fail(name, "the monitor's copy wrote {d} records, none dropped as forged", .{wrote});
+        forged = argsOf(t.a, "the monitor received {d} descriptors: {d} records written through them dropped as forged", .{ copies.items.len, chan.forged - before });
+    }
+    r.ok(name, "2 physical motions heard on the kill switch's channel and this test's (sequences {d} and {d}); a bus monitor saw {d} OpenInputChannel calls and {d} messages of the Shell, none of {s}; {s}; the kill switch dropped {d} forged records", .{ seqs[0], seqs[1], calls, shell_msgs, shell.bus_name, forged, ks.forged() });
+}
+
 fn killControls(t: *T) void {
     const r = t.r;
     var p = Proc.start(t.a, t.io, t.map, "kill", &.{ "python3", "-I", "tests/linux/fixture/gtk_fixture.py" }) orelse return r.fail("kill-mouse", "the fixture did not start", .{});
@@ -1331,15 +1417,18 @@ fn killMouse(t: *T, f: *Fx) void {
     // through libinput's acceleration and the display scale (9 units moved
     // 3 logical px at scale 2): each run's units come from the motion they
     // made alone, and its verdict is judged on the displacement its
-    // PhysicalInput signal measured from the injected pointer.
+    // physical record measured from the injected pointer.
     // One motion above the threshold, then five below it: a pointer read
     // that races a drag step would trip one of them.
     var units: [6]i32 = .{ 9, 8, 8, 8, 8, 8 };
     var alone: [6][2]i32 = @splat(.{ 8, 0 });
     alone[0] = .{ 9, 0 };
+    // A channel of this test, beside the kill switch's: what it heard.
+    var chan: channel.Channel = .{};
+    defer chan.close();
     if (t.real) {
-        const rule = argsOf(t.a, "type='signal',sender='{s}',interface='{s}',member='PhysicalInput'", .{ t.peer.dest, shell.bus_name });
-        t.bus.addMatch(t.a, rule, 1000) catch |e| return r.fail(name, "AddMatch: {t}", .{e});
+        const pid = t.bus.pidOf(t.a, t.peer.dest, 1000) catch |e| return r.fail(name, "GetConnectionUnixProcessID: {t}", .{e});
+        chan = channel.Channel.open(t.a, t.peer, pid) catch |e| return r.fail(name, "OpenInputChannel: {t} {s}", .{ e, t.bus.errorText() });
         const move = t.tool("mouse_move", argsOf(t.a, "{{\"coordinate\":[{d},{d}]}}", .{ from[0], from[1] }));
         if (move.is_error) return r.fail(name, "mouse_move: {s}", .{move.text});
         units = @splat(9);
@@ -1357,7 +1446,7 @@ fn killMouse(t: *T, f: *Fx) void {
             units[i] = units[1];
             alone[i] = alone[1];
         }
-        while (t.bus.waitSignal(t.a, dbus.ifaces.org_neocompute_Shell1.PhysicalInput, null, 50) catch null) |_| {}
+        while (chan.next(50) catch null) |_| {}
     }
     for (units, 0..) |u, i| {
         const trip = i == 0;
@@ -1372,30 +1461,31 @@ fn killMouse(t: *T, f: *Fx) void {
         }
         const paused = t.waitPausedSince(true, if (trip) 100 else 300, g0);
         run.join();
-        // What the kill switch saw: the signal's pointer against the
+        // What the kill switch saw: the record's pointer against the
         // injected one before it.
         var measured: f32 = @floatFromInt(@max(@abs(alone[i][0]), @abs(alone[i][1])));
         var sigs: []const u8 = "";
         if (t.real) {
             measured = 0;
-            while (t.bus.waitSignal(t.a, dbus.ifaces.org_neocompute_Shell1.PhysicalInput, null, 50) catch null) |m| {
-                const v = m.read(shell.Physical) catch continue;
-                if (!std.mem.eql(u8, v[0], "pointer")) {
-                    sigs = argsOf(t.a, "{s}{s} {s}; ", .{ sigs, v[0], v[1] });
+            while (chan.next(50) catch null) |rec| {
+                if (rec != .physical) continue;
+                const v = rec.physical;
+                if (v.kind != .pointer) {
+                    sigs = argsOf(t.a, "{s}{t} {s}; ", .{ sigs, v.kind, v.device });
                     continue;
                 }
-                const ref = t.backend.input.?.movedNear(v[3] * std.time.ns_per_ms, .{ @floatFromInt(v[4]), @floatFromInt(v[5]) }) orelse continue;
-                const dx = @as(f32, @floatFromInt(v[4])) - ref[0];
-                const dy = @as(f32, @floatFromInt(v[5])) - ref[1];
+                const ref = t.backend.input.?.movedNear(v.time_ms * std.time.ns_per_ms, .{ @floatFromInt(v.x), @floatFromInt(v.y) }) orelse continue;
+                const dx = @as(f32, @floatFromInt(v.x)) - ref[0];
+                const dy = @as(f32, @floatFromInt(v.y)) - ref[1];
                 measured = @max(measured, @sqrt(dx * dx + dy * dy));
-                sigs = argsOf(t.a, "{s}({d}, {d}) from the injected ({d}, {d}); ", .{ sigs, v[4], v[5], ref[0], ref[1] });
+                sigs = argsOf(t.a, "{s}({d}, {d}) from the injected ({d}, {d}); ", .{ sigs, v.x, v.y, ref[0], ref[1] });
             }
             if (trip and measured <= 8) return r.fail(name, "{d} uinput units ({d}, {d} px alone) measured {d:.1} px in the drag, not above the 8 px threshold: {s}", .{ u, alone[i][0], alone[i][1], measured, sigs });
             if (!trip and measured > 8) return r.fail(name, "{d} uinput units ({d}, {d} px alone) measured {d:.1} px in the drag, above the 8 px threshold: {s}", .{ u, alone[i][0], alone[i][1], measured, sigs });
         }
         const what = if (t.real) argsOf(t.a, "a uinput motion of {d} units ({d:.1} logical px from the injected pointer)", .{ u, measured }) else argsOf(t.a, "{d} px", .{u});
         if (trip) {
-            const took = paused orelse return r.fail(name, "{s} during left_click_drag did not pause within 100 ms: {s}; signals: {s}", .{ what, run.answer.text, sigs });
+            const took = paused orelse return r.fail(name, "{s} during left_click_drag did not pause within 100 ms: {s}; records: {s}", .{ what, run.answer.text, sigs });
             if (!run.answer.is_error or !std.mem.eql(u8, run.answer.text, core.control.paused_message)) return r.fail(name, "the drag answered: {s}", .{run.answer.text});
             if (t.backend.input.?.holding()) return r.fail(name, "the button stayed held after the trip", .{});
             results[i] = argsOf(t.a, "{s} paused in {d:.2} ms (budget 100), the drag answered the pause, its button released", .{ what, ms(took) });
@@ -1404,7 +1494,7 @@ fn killMouse(t: *T, f: *Fx) void {
             if (paused != null) {
                 _ = t.rearmNow();
                 const why = t.backend.kill.?.last_trip;
-                return r.fail(name, "run {d}: {s} paused the server (threshold: more than 8 px): the kill switch tripped on {t} with ({d:.1}, {d:.1}); signals: {s}", .{ i, what, why.cause, why.d[0], why.d[1], sigs });
+                return r.fail(name, "run {d}: {s} paused the server (threshold: more than 8 px): the kill switch tripped on {t} with ({d:.1}, {d:.1}); records: {s}", .{ i, what, why.cause, why.d[0], why.d[1], sigs });
             }
             if (run.answer.is_error) return r.fail(name, "the drag with {s} answered: {s}", .{ what, run.answer.text });
             results[i] = argsOf(t.a, "{s}: the drag went on and answered ok", .{what});

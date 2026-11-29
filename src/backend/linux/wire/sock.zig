@@ -138,6 +138,16 @@ pub fn waitReadable(fd: i32, deadline: ?u64) Error!void {
     }
 }
 
+/// Waits until one of `fds` can be read or has hung up, `ms` at most: the
+/// caller then reads each without blocking.
+pub fn waitAny(fds: []const i32, ms: u32) void {
+    var pfd: [4]linux.pollfd = undefined;
+    const n = @min(fds.len, pfd.len);
+    for (fds[0..n], pfd[0..n]) |fd, *p| p.* = .{ .fd = fd, .events = linux.POLL.IN, .revents = 0 };
+    var ts: linux.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast(@as(u64, ms % 1000) * std.time.ns_per_ms) };
+    _ = linux.ppoll(&pfd, n, &ts, null);
+}
+
 test "a wait whose deadline is past still reads what is ready" {
     var fds: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds));

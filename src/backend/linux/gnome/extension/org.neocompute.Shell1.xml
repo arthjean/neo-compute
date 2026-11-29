@@ -79,7 +79,7 @@
       reset; last_ms is the Clutter time (CLOCK_MONOTONIC, ms) of the event
       that made the last one. A caller reads seq before an action and asks
       again after: a larger seq is a physical gesture in between, even when
-      a PhysicalInput signal was lost.
+      its record was lost.
     -->
     <method name="InputState">
       <arg name="seq" type="t" direction="out"/>
@@ -94,39 +94,41 @@
       <arg name="devices" type="a(sssb)" direction="out"/>
     </method>
     <!--
-      A physical device (a non-empty device node) became the last input
-      device: kind is pointer or key, seq the new InputState seq, time_ms
-      the Clutter time of the event (CLOCK_MONOTONIC, ms), x and y the
-      pointer then (stage coordinates): the kill switch measures a physical
-      motion from where the server last put the pointer (US-094).
+      The private input channel of the kill switch (US-094, decision 0014,
+      amendment of 2026-11-24). channel is one end of a SOCK_SEQPACKET
+      socket pair the caller made; the extension writes to it, never to the
+      bus, one record (little endian) per event, to every channel open:
+        u8 type (1 physical input, 2 re-arm), u8 kind (0 pointer, 1 key,
+        2 touch, 3 tablet), 6 zero bytes, u64 seq, u64 time_ms, i32 x,
+        i32 y (32 bytes), then for a physical input the device's name
+        (UTF-8, at most 96 bytes).
+      A physical input is a switch of Mutter's last input device to one
+      with a device node: seq is the new InputState seq, time_ms the
+      Clutter time of the event, x and y the pointer then (stage
+      coordinates). A re-arm is the shortcut pressed on a physical keyboard:
+      seq counts such presses, the other fields are zero. A channel that is
+      full or closed is closed, and so is a caller's channel when its
+      connection goes or it opens another. The caller sets SO_PASSCRED on
+      its end: the kernel then names the process of each record, which must
+      be the Shell's.
     -->
-    <signal name="PhysicalInput">
-      <arg name="kind" type="s"/>
-      <arg name="device" type="s"/>
-      <arg name="seq" type="t"/>
-      <arg name="time_ms" type="t"/>
-      <arg name="x" type="i"/>
-      <arg name="y" type="i"/>
-    </signal>
+    <method name="OpenInputChannel">
+      <arg name="channel" type="h" direction="in"/>
+    </method>
     <!--
       The re-arm shortcut of the kill switch (US-094, FR-12), an
       accelerator in Mutter's syntax (<Control><Alt><Shift>n), grabbed
       through global.display.grab_accelerator for the caller's connection
       and released when it goes; an empty one releases it. ok is false when
-      Mutter refuses the grab (a shortcut GNOME already binds).
+      Mutter refuses the grab (a shortcut GNOME already binds). A press
+      from a physical keyboard is a re-arm record on every input channel
+      (OpenInputChannel); one from an injected keyboard (EI) is counted
+      only.
     -->
     <method name="SetRearm">
       <arg name="accelerator" type="s" direction="in"/>
       <arg name="ok" type="b" direction="out"/>
     </method>
-    <!--
-      The shortcut was pressed on a physical keyboard (its source device
-      has a device node): seq counts such presses. A press from an
-      injected keyboard (EI) emits nothing.
-    -->
-    <signal name="Rearm">
-      <arg name="seq" type="t"/>
-    </signal>
     <!--
       The control label (US-094): a St.Label in Main.layoutManager.uiGroup,
       neither reactive nor focusable, so a click reaches the window below.

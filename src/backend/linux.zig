@@ -1287,6 +1287,7 @@ test {
     _ = @import("linux/gnome/instrument.zig");
     _ = gnome_input;
     _ = killswitch;
+    _ = @import("linux/gnome/channel.zig");
     _ = @import("linux/atspi/roles.zig");
     _ = @import("linux/atspi/refs.zig");
     _ = @import("linux/atspi/events.zig");

@@ -237,7 +237,3 @@ pub const Device = struct { name: []const u8, node: []const u8, kind: []const u8
 pub fn devices(a: Allocator, p: Peer) dbus.Error![]const Device {
     return (try p.c.callTyped(a, p.dest, object_path, shell1.Devices, .{}, struct { []const Device }, timeout_ms))[0];
 }
-
-/// The body of a PhysicalInput signal: kind, device, sequence, Clutter
-/// time (ms) and the pointer then (stage coordinates).
-pub const Physical = struct { []const u8, []const u8, u64, u64, i32, i32 };

@@ -643,6 +643,7 @@ const protocol_sources = [_][]const u8{
 /// The interface files protogen reads from the repository itself.
 const local_protocol_files = [_][]const u8{
     "bindings/linux/introspected/org.a11y.Bus.xml",
+    "bindings/linux/introspected/org.freedesktop.DBus.Monitoring.xml",
     "bindings/linux/introspected/org.kde.KWin.EIS.RemoteDesktop.xml",
     "src/backend/linux/gnome/extension/org.neocompute.Shell1.xml",
     "src/backend/linux/gnome/extension/org.neocompute.Shell1.Test.xml",

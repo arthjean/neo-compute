@@ -1,9 +1,10 @@
 //! The physical kill switch under GNOME (US-094, decision 0014 D4, A24,
-//! P1): a thread with a session bus connection of its own, which listens
-//! to the verified extension and acts on the control state of the server.
+//! P1): a thread with a session bus connection of its own and a private
+//! input channel from the verified extension (`channel.zig`), which acts
+//! on the control state of the server.
 //!
-//! - `PhysicalInput` (a switch of Mutter's last input device to one with a
-//!   device node, never an EI device): during an action, a key trips the
+//! - A physical input record (a switch of Mutter's last input device to
+//!   one with a device node, never an EI device): during an action, a key trips the
 //!   switch at once; a pointer trips it once it has moved more than 8 px
 //!   (Windows' `move_threshold_px`) from where the server last put it,
 //!   read through the extension's `Pointer` every 5 ms until the next
@@ -12,12 +13,13 @@
 //!   (0014, A24): any physical key pauses (Arthur's decision of
 //!   2026-11-22), Escape included.
 //! - `InputState` every 100 ms of an action: a sequence above the last
-//!   signal seen twice in a row is a gesture whose signal was lost, and
+//!   record seen twice in a row is a gesture whose record was lost, and
 //!   trips as one.
-//! - `Rearm`: the re-arm shortcut, grabbed by the extension and signalled
-//!   only for a press of a physical keyboard (FR-12).
-//! - `NameOwnerChanged` of `org.neocompute.Shell1` to no owner (extension
-//!   disabled, Shell restarted): held input is released, the server pauses
+//! - A re-arm record: the re-arm shortcut, grabbed by the extension and
+//!   recorded only for a press of a physical keyboard (FR-12).
+//! - The end of the channel, or `NameOwnerChanged` of
+//!   `org.neocompute.Shell1` to another owner (extension disabled, Shell
+//!   restarted, channel full): held input is released, the server pauses
 //!   (P1), and input tools answer the P1 refusal until it is back.
 //! - `org.gnome.ScreenSaver.ActiveChanged`: on a locked screen held input
 //!   is released and input is refused (FR-59; injected input would reach
@@ -26,11 +28,10 @@
 //! It also drives the extension's control label from the control state
 //! (`core.indicator`). A unicast signal reaches a connection whatever its
 //! match rules, so each handler checks the sender: the bus for
-//! `NameOwnerChanged`, the owner of the screen shield for `ActiveChanged`,
-//! the unique name that owns both org.neocompute.Shell1 and org.gnome.Shell
-//! for the extension's signals (T7). A connection that fails blinds the
-//! switch: it disarms, releases and pauses as for a lost extension, then
-//! connects again.
+//! `NameOwnerChanged`, the owner of the screen shield for `ActiveChanged`;
+//! the channel takes only the records of the Shell's process. A connection
+//! that fails blinds the switch: it disarms, releases and pauses as for a
+//! lost extension, then connects again.
 
 const std = @import("std");
 const core = @import("core");
@@ -40,6 +41,7 @@ const keys = core.keys;
 const dbus = @import("../wire/dbus.zig");
 const sock = @import("../wire/sock.zig");
 const shell = @import("shell.zig");
+const channel = @import("channel.zig");
 const Input = @import("input.zig").Input;
 const Allocator = std.mem.Allocator;
 
@@ -92,7 +94,7 @@ pub const KillSwitch = struct {
     locked: std.atomic.Value(bool) = .init(false),
     /// The extension went during this session and is not back.
     lost: std.atomic.Value(bool) = .init(false),
-    /// Highest sequence of the PhysicalInput signals seen.
+    /// Highest sequence of the physical input records seen.
     seen_seq: std.atomic.Value(u64) = .init(0),
     trips: std.atomic.Value(u32) = .init(0),
     /// What made the last trip, written before `trips` counts it.
@@ -105,6 +107,8 @@ pub const KillSwitch = struct {
     observer: core.control.Observer = undefined,
 
     // Thread state.
+    /// The extension's private input channel, open while armed.
+    chan: channel.Channel = .{},
     owner_buf: [64]u8 = undefined,
     owner_len: usize = 0,
     /// The unique name of the screen shield, the one sender of
@@ -168,15 +172,16 @@ pub const KillSwitch = struct {
         while (!ks.stop.load(.acquire)) {
             ks.serve();
             if (ks.stop.load(.acquire)) break;
-            ks.blind();
+            ks.disarm();
             ks.io.sleep(.fromMilliseconds(500), .awake) catch {};
         }
     }
 
-    /// The connection failed: nothing hears the user's gestures any more.
-    /// Held input is released and the server pauses, as for a lost
-    /// extension (P1); the next connection arms again.
-    fn blind(ks: *KillSwitch) void {
+    /// Nothing hears the user's gestures any more (the extension went, its
+    /// channel ended, the connection failed): held input is released and
+    /// the server pauses (P1); the next subscription arms again.
+    fn disarm(ks: *KillSwitch) void {
+        ks.chan.close();
         if (!ks.armed.swap(false, .acq_rel)) return;
         ks.lost.store(true, .release);
         ks.input.releaseHeld();
@@ -200,6 +205,7 @@ pub const KillSwitch = struct {
         defer arena.deinit();
         var bus = dbus.Connection.session(ks.gpa, ks.env, 1000) catch return;
         defer bus.deinit();
+        defer ks.chan.close();
         var probe_ns: u64 = 0;
         var idle_ns: u64 = 0;
         var state_ns: u64 = 0;
@@ -220,12 +226,18 @@ pub const KillSwitch = struct {
                 ks.arm(a, &bus);
             }
             const wait: u32 = if (ks.pending) motion_poll_ms else idle_poll_ms;
-            // Null at the deadline; an error is the connection's end.
-            const got = bus.next(a, wait) catch return;
-            if (got) |m| {
+            if (!bus.buffered()) {
+                const fds = [2]i32{ bus.fd, ks.chan.fd };
+                sock.waitAny(fds[0..if (ks.chan.isOpen()) 2 else 1], wait);
+            }
+            // The records first: a gesture trips before anything else runs.
+            ks.drain();
+            for (0..64) |_| {
+                // Null when nothing is there; an error is the connection's end.
+                const m = (bus.next(a, 0) catch return) orelse break;
                 // A signal may carry descriptors: none is kept.
                 defer m.closeFds();
-                ks.handle(a, &bus, m);
+                ks.handle(&bus, m);
             }
             ks.measure(a, &bus);
             if (ks.control.busy.load(.acquire) and ks.armed.load(.acquire) and now - state_ns > state_check_ms * std.time.ns_per_ms) {
@@ -253,14 +265,14 @@ pub const KillSwitch = struct {
         // subscription.
         ks.readLock(a, bus);
         const o = ks.owner();
-        for ([_][]const u8{ "PhysicalInput", "Rearm" }) |member| {
-            const rule = std.fmt.allocPrint(a, "type='signal',sender='{s}',interface='{s}',member='{s}'", .{ o, shell.bus_name, member }) catch return;
-            bus.addMatch(a, rule, 1000) catch return;
-        }
         const p: shell.Peer = .{ .c = bus, .dest = o };
-        const state = shell.inputState(a, p) catch return;
+        // The channel before the sequence: no gesture falls between them.
+        const pid = bus.pidOf(a, o, 1000) catch return;
+        ks.chan.close();
+        ks.chan = channel.Channel.open(a, p, pid) catch return;
+        const state = shell.inputState(a, p) catch return ks.chan.close();
         ks.seen_seq.store(state.seq, .release);
-        const ok = bus.callTyped(a, o, shell.object_path, shell1.SetRearm, .{@as([]const u8, ks.accel_buf[0..ks.accel_len])}, struct { bool }, 1000) catch return;
+        const ok = bus.callTyped(a, o, shell.object_path, shell1.SetRearm, .{@as([]const u8, ks.accel_buf[0..ks.accel_len])}, struct { bool }, 1000) catch return ks.chan.close();
         ks.rearm_ok.store(ok[0], .release);
         if (!ok[0]) std.debug.print("neo-compute: GNOME refused the re-arm shortcut {s} (another binding holds it): pass --rearm-key with a free one\n", .{ks.accel_buf[0..ks.accel_len]});
         ks.shown = null;
@@ -268,7 +280,7 @@ pub const KillSwitch = struct {
         ks.armed.store(true, .release);
     }
 
-    fn handle(ks: *KillSwitch, a: Allocator, bus: *dbus.Connection, m: dbus.Message) void {
+    fn handle(ks: *KillSwitch, bus: *dbus.Connection, m: dbus.Message) void {
         _ = bus;
         const sender = m.header.sender orelse return;
         if (m.is(bus_iface.NameOwnerChanged)) {
@@ -280,12 +292,7 @@ pub const KillSwitch = struct {
             if (std.mem.eql(u8, v[2], ks.owner())) return;
             if (!ks.armed.load(.acquire)) return;
             // P1: the extension went; nothing detects the user's gestures.
-            ks.armed.store(false, .release);
-            ks.lost.store(true, .release);
-            ks.input.releaseHeld();
-            ks.control.pause();
-            ks.trip_ns.store(sock.nowNs(), .release);
-            ks.pending = false;
+            ks.disarm();
             return;
         }
         if (m.is(saver.ActiveChanged)) {
@@ -301,21 +308,36 @@ pub const KillSwitch = struct {
             }
             return;
         }
-        if (!ks.armed.load(.acquire) or !std.mem.eql(u8, sender, ks.owner())) return;
-        if (m.is(shell1.PhysicalInput)) {
-            const v = m.read(shell.Physical) catch return;
-            if (v[2] > ks.seen_seq.load(.acquire)) ks.seen_seq.store(v[2], .release);
-            if (!ks.control.busy.load(.acquire)) return;
-            if (std.mem.eql(u8, v[0], "pointer")) {
-                ks.startMeasure(v[3], .{ @floatFromInt(v[4]), @floatFromInt(v[5]) });
-            } else ks.tripNow(.key, .{ 0, 0 });
-            _ = a;
-            return;
+    }
+
+    /// Every record the channel holds; its end disarms.
+    fn drain(ks: *KillSwitch) void {
+        if (!ks.chan.isOpen()) return;
+        while (true) {
+            const rec = (ks.chan.read() catch return ks.disarm()) orelse return;
+            if (ks.armed.load(.acquire)) ks.onRecord(rec);
         }
-        if (m.is(shell1.Rearm)) {
-            if (ks.control.rearm()) _ = ks.rearms.fetchAdd(1, .acq_rel);
-            return;
+    }
+
+    fn onRecord(ks: *KillSwitch, rec: channel.Record) void {
+        switch (rec) {
+            .physical => |v| {
+                if (v.seq > ks.seen_seq.load(.acquire)) ks.seen_seq.store(v.seq, .release);
+                if (!ks.control.busy.load(.acquire)) return;
+                if (v.kind == .pointer) {
+                    ks.startMeasure(v.time_ms, .{ @floatFromInt(v.x), @floatFromInt(v.y) });
+                } else ks.tripNow(.key, .{ 0, 0 });
+            },
+            .rearm => if (ks.control.rearm()) {
+                _ = ks.rearms.fetchAdd(1, .acq_rel);
+            },
         }
+    }
+
+    /// Records the channel dropped because another process than the
+    /// Shell's wrote them.
+    pub fn forged(ks: *const KillSwitch) u32 {
+        return ks.chan.forged;
     }
 
     fn tripNow(ks: *KillSwitch, cause: Trip.Cause, d: [2]f32) void {
@@ -403,8 +425,8 @@ pub const KillSwitch = struct {
         if (over(.{ ks.sum[0] + ks.last_d[0], ks.sum[1] + ks.last_d[1] })) ks.tripNow(.read, .{ ks.sum[0] + ks.last_d[0], ks.sum[1] + ks.last_d[1] });
     }
 
-    /// A sequence above the last signal seen, twice in a row 100 ms apart,
-    /// is a physical gesture whose signal never came.
+    /// A sequence above the last record seen, twice in a row 100 ms apart,
+    /// is a physical gesture whose record never came.
     fn checkLost(ks: *KillSwitch, a: Allocator, bus: *dbus.Connection) void {
         const p: shell.Peer = .{ .c = bus, .dest = ks.owner() };
         const state = shell.inputState(a, p) catch return;

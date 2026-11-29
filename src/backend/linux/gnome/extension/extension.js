@@ -9,6 +9,11 @@
 // /proc/<pid>/exe of its connection (GetConnectionUnixProcessID) is the
 // path `neo-compute setup` wrote in trusted-exe; any other caller gets
 // org.freedesktop.DBus.Error.AccessDenied. No method evaluates code.
+//
+// The extension emits no signal: anyone on the session bus would read a
+// signal, a monitor (BecomeMonitor) even a unicast one. What the kill
+// switch hears (physical input with the pointer, the re-arm shortcut)
+// goes only to the input channels the server opened (OpenInputChannel).
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -43,6 +48,32 @@ const LABEL_STYLE = {
 };
 const LABEL_BASE = 'font-weight: bold; font-size: 11pt; padding: 4px 12px; border-radius: 6px;';
 
+// Input channel records (org.neocompute.Shell1.xml, OpenInputChannel).
+const RECORD_SIZE = 32;
+const RECORD_PHYSICAL = 1;
+const RECORD_REARM = 2;
+const KINDS = {pointer: 0, key: 1, touch: 2, tablet: 3};
+
+// A physical input's record ends with its device's name, cut to
+// RECORD_NAME bytes.
+const RECORD_NAME = 96;
+
+function record(type, kind, seq, ms, x, y, device = '') {
+    let name = new TextEncoder().encode(device);
+    if (name.length > RECORD_NAME)
+        name = name.subarray(0, RECORD_NAME);
+    const b = new Uint8Array(RECORD_SIZE + name.length);
+    b.set(name, RECORD_SIZE);
+    const v = new DataView(b.buffer);
+    v.setUint8(0, type);
+    v.setUint8(1, kind);
+    v.setBigUint64(8, BigInt(seq), true);
+    v.setBigUint64(16, BigInt(ms), true);
+    v.setInt32(24, Math.round(x), true);
+    v.setInt32(28, Math.round(y), true);
+    return b;
+}
+
 function readText(path) {
     try {
         const [ok, bytes] = GLib.file_get_contents(path);
@@ -65,6 +96,8 @@ export default class NeoComputeExtension extends Extension {
         // Unique name of a caller to the promise of its verdict.
         this._callers = new Map();
         this._stats = new Map();
+        // Unique name of a server to the socket of its input channel.
+        this._channels = new Map();
         this._physicalSeq = 0;
         this._lastPhysicalMs = 0;
         this._impl = Gio.DBusExportedObject.wrapJSObject(xml, this);
@@ -77,6 +110,7 @@ export default class NeoComputeExtension extends Extension {
                 if (owner !== '')
                     return;
                 this._callers.delete(name);
+                this._closeChannel(name);
                 // The server's connection went (exit, SIGKILL): its grab
                 // and its label go with it.
                 this._rearm?.owners.delete(name);
@@ -115,6 +149,10 @@ export default class NeoComputeExtension extends Extension {
         this._label = null;
         global.backend.disconnect(this._lastDevice);
         Gio.DBus.session.signal_unsubscribe(this._ownerChanged);
+        // The servers read the end of their channel as a lost extension.
+        for (const name of [...this._channels.keys()])
+            this._closeChannel(name);
+        this._channels = null;
         this._impl.unexport();
         this._impl = null;
         this._callers = null;
@@ -160,10 +198,12 @@ export default class NeoComputeExtension extends Extension {
     }
 
     // Runs `answer` for a trusted caller and returns its value, a
-    // GLib.Variant of the out arguments, or a promise of one.
-    _serve(invocation, answer) {
+    // GLib.Variant of the out arguments, or a promise of one; `refused`
+    // runs for any other caller.
+    _serve(invocation, answer, refused = null) {
         this._verify(invocation.get_sender()).then(async ok => {
             if (!ok) {
+                refused?.();
                 invocation.return_dbus_error(DENIED, 'neo-compute: caller is not the trusted server');
                 return;
             }
@@ -440,7 +480,73 @@ export default class NeoComputeExtension extends Extension {
         const t = Clutter.get_current_event_time();
         this._lastPhysicalMs = t > 0 ? t : Math.floor(GLib.get_monotonic_time() / 1000);
         const [x, y] = at ?? global.get_pointer();
-        this._impl.emit_signal('PhysicalInput', new GLib.Variant('(ssttii)', [kind, name, this._physicalSeq, this._lastPhysicalMs, x, y]));
+        this._send(record(RECORD_PHYSICAL, KINDS[kind] ?? KINDS.pointer, this._physicalSeq, this._lastPhysicalMs, x, y, name));
+    }
+
+    // ------------------------------------------------------------ input channel (US-094)
+
+    _closeChannel(name) {
+        const socket = this._channels?.get(name);
+        if (!socket)
+            return;
+        this._channels.delete(name);
+        try {
+            socket.close();
+        } catch {}
+    }
+
+    // Writes one record to every channel. A record is all or nothing on a
+    // SOCK_SEQPACKET socket, and Gio sends with MSG_NOSIGNAL (a closed peer
+    // is an error, never SIGPIPE). A channel that is full (a server that
+    // stopped reading) or closed is closed: its server reads the end as a
+    // lost extension and pauses, never as silence.
+    _send(bytes) {
+        if (!this._channels)
+            return;
+        for (const [name, socket] of this._channels) {
+            let sent = -1;
+            try {
+                sent = socket.send(bytes, null);
+            } catch {}
+            if (sent !== bytes.length)
+                this._closeChannel(name);
+        }
+    }
+
+    // The caller's end of a socket pair: the one way the kill switch hears
+    // physical input and the re-arm shortcut. A caller has one channel; a
+    // new one replaces it.
+    OpenInputChannelAsync([index], invocation) {
+        const sender = invocation.get_sender();
+        let fd = -1;
+        try {
+            fd = invocation.get_message().get_unix_fd_list()?.get(index) ?? -1;
+        } catch {}
+        const drop = () => {
+            if (fd >= 0)
+                GLib.close(fd);
+            fd = -1;
+        };
+        this._serve(invocation, () => {
+            if (fd < 0)
+                throw new Error('no descriptor');
+            let socket;
+            try {
+                socket = Gio.Socket.new_from_fd(fd);
+            } catch (e) {
+                drop();
+                throw e;
+            }
+            fd = -1;
+            if (!this._channels || socket.get_family() !== Gio.SocketFamily.UNIX || socket.get_socket_type() !== Gio.SocketType.SEQPACKET) {
+                socket.close();
+                throw new Error('not a SOCK_SEQPACKET unix socket');
+            }
+            socket.set_blocking(false);
+            this._closeChannel(sender);
+            this._channels.set(sender, socket);
+            return new GLib.Variant('()', []);
+        }, drop);
     }
 
     InputStateAsync(_params, invocation) {
@@ -503,7 +609,7 @@ export default class NeoComputeExtension extends Extension {
         }
         this._rearmPhysical++;
         this._rearmSeq++;
-        this._impl.emit_signal('Rearm', new GLib.Variant('(t)', [this._rearmSeq]));
+        this._send(record(RECORD_REARM, 0, this._rearmSeq, 0, 0, 0));
     }
 
     // Used by testHooks.js (SimulateRearm).
@@ -519,8 +625,8 @@ export default class NeoComputeExtension extends Extension {
         const owner = invocation.get_sender();
         this._serve(invocation, () => {
             // One grab serves every server that asks for the same
-            // shortcut: Mutter grabs an accelerator once, and the Rearm
-            // signal reaches each of them.
+            // shortcut: Mutter grabs an accelerator once, and its re-arm
+            // record reaches each of their channels.
             const r = this._rearm;
             if (r) {
                 r.owners.delete(owner);
