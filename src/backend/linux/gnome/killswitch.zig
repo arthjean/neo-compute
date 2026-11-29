@@ -24,6 +24,13 @@
 //! - `org.gnome.ScreenSaver.ActiveChanged`: on a locked screen held input
 //!   is released and input is refused (FR-59; injected input would reach
 //!   the unlock prompt, audit 4.1).
+//! - A focus record: a change of the focused window, for the foreground
+//!   guard of the background mode (US-101, `foreground.zig`).
+//!
+//! In background mode (decision 0013, point 2; US-104) the user's pointer
+//! and keys are theirs: a physical record trips nothing, and the re-arm
+//! shortcut toggles the pause, once per press (the extension drops its
+//! auto-repeats). The label then names the shortcut that pauses.
 //!
 //! It also drives the extension's control label from the control state
 //! (`core.indicator`). A unicast signal reaches a connection whatever its
@@ -43,6 +50,7 @@ const sock = @import("../wire/sock.zig");
 const shell = @import("shell.zig");
 const channel = @import("channel.zig");
 const Input = @import("input.zig").Input;
+const foreground = @import("foreground.zig");
 const Allocator = std.mem.Allocator;
 
 const shell1 = dbus.ifaces.org_neocompute_Shell1;
@@ -85,6 +93,15 @@ pub const KillSwitch = struct {
     label: bool = false,
     paused_buf: [128]u8 = undefined,
     paused_len: usize = 0,
+    /// The acting label of the background mode, which names the shortcut.
+    acting_buf: [128]u8 = undefined,
+    acting_len: usize = 0,
+    /// The foreground guard the focus records go to.
+    fg: ?*foreground.Foreground = null,
+    /// Toggles of the background mode's shortcut.
+    toggles: std.atomic.Value(u32) = .init(0),
+    /// CLOCK_MONOTONIC of the last toggle.
+    toggle_ns: std.atomic.Value(u64) = .init(0),
     thread: ?std.Thread = null,
     stop: std.atomic.Value(bool) = .init(false),
     /// Subscribed to the verified extension: real input may go out (FR-53).
@@ -134,6 +151,7 @@ pub const KillSwitch = struct {
         ks.* = .{ .gpa = gpa, .io = io, .env = env, .control = control, .input = in, .label = label };
         ks.accel_len = accelerator(&ks.accel_buf, rearm).len;
         ks.paused_len = indicator.pausedLabel(&ks.paused_buf, rearm).len;
+        ks.acting_len = indicator.backgroundLabel(&ks.acting_buf, rearm).len;
         ks.observer = .{ .ctx = ks, .notify = notify };
     }
 
@@ -231,7 +249,7 @@ pub const KillSwitch = struct {
                 sock.waitAny(fds[0..if (ks.chan.isOpen()) 2 else 1], wait);
             }
             // The records first: a gesture trips before anything else runs.
-            ks.drain();
+            ks.drain(&bus);
             for (0..64) |_| {
                 // Null when nothing is there; an error is the connection's end.
                 const m = (bus.next(a, 0) catch return) orelse break;
@@ -311,25 +329,49 @@ pub const KillSwitch = struct {
     }
 
     /// Every record the channel holds; its end disarms.
-    fn drain(ks: *KillSwitch) void {
+    fn drain(ks: *KillSwitch, bus: *dbus.Connection) void {
         if (!ks.chan.isOpen()) return;
         while (true) {
             const rec = (ks.chan.read() catch return ks.disarm()) orelse return;
-            if (ks.armed.load(.acquire)) ks.onRecord(rec);
+            if (ks.armed.load(.acquire)) ks.onRecord(rec, bus);
         }
     }
 
-    fn onRecord(ks: *KillSwitch, rec: channel.Record) void {
+    fn background(ks: *const KillSwitch) bool {
+        return ks.control.background.load(.acquire);
+    }
+
+    fn onRecord(ks: *KillSwitch, rec: channel.Record, bus: *dbus.Connection) void {
         switch (rec) {
             .physical => |v| {
                 if (v.seq > ks.seen_seq.load(.acquire)) ks.seen_seq.store(v.seq, .release);
-                if (!ks.control.busy.load(.acquire)) return;
+                // Background mode: the user's mouse and keys pause nothing
+                // (FR-36).
+                if (ks.background() or !ks.control.busy.load(.acquire)) return;
                 if (v.kind == .pointer) {
                     ks.startMeasure(v.time_ms, .{ @floatFromInt(v.x), @floatFromInt(v.y) });
                 } else ks.tripNow(.key, .{ 0, 0 });
             },
-            .rearm => if (ks.control.rearm()) {
+            .rearm => if (ks.background()) {
+                // The physical shortcut pauses, cancelling the action that
+                // runs, or lifts the pause (US-104).
+                if (ks.control.toggle() == .rearmed) _ = ks.rearms.fetchAdd(1, .acq_rel);
+                ks.toggle_ns.store(sock.nowNs(), .release);
+                _ = ks.toggles.fetchAdd(1, .acq_rel);
+            } else if (ks.control.rearm()) {
                 _ = ks.rearms.fetchAdd(1, .acq_rel);
+            },
+            .focus => |f| if (ks.fg) |g| {
+                const Restorer = struct {
+                    a: Allocator,
+                    p: shell.Peer,
+                    pub fn activate(r: @This(), id: u64) bool {
+                        return shell.activate(r.a, r.p, id) catch false;
+                    }
+                };
+                var arena: std.heap.ArenaAllocator = .init(ks.gpa);
+                defer arena.deinit();
+                g.onFocus(f, Restorer{ .a = arena.allocator(), .p = .{ .c = bus, .dest = ks.owner() } });
             },
         }
     }
@@ -430,6 +472,11 @@ pub const KillSwitch = struct {
     fn checkLost(ks: *KillSwitch, a: Allocator, bus: *dbus.Connection) void {
         const p: shell.Peer = .{ .c = bus, .dest = ks.owner() };
         const state = shell.inputState(a, p) catch return;
+        // Background mode: a physical gesture trips nothing (FR-36).
+        if (ks.background()) {
+            if (state.seq > ks.seen_seq.load(.acquire)) ks.seen_seq.store(state.seq, .release);
+            return;
+        }
         if (state.seq <= ks.seen_seq.load(.acquire)) {
             ks.lost_once = 0;
             return;
@@ -463,7 +510,8 @@ pub const KillSwitch = struct {
         if (ks.shown == ks.look) return;
         const text: []const u8 = switch (ks.look) {
             .hidden => "",
-            .acting => indicator.acting_label,
+            // Background mode: Escape pauses nothing, the shortcut does.
+            .acting => if (ks.background()) ks.acting_buf[0..ks.acting_len] else indicator.acting_label,
             .paused => ks.paused_buf[0..ks.paused_len],
         };
         _ = bus.callTyped(a, ks.owner(), shell.object_path, shell1.SetIndicator, .{ @as([]const u8, @tagName(ks.look)), text }, struct {}, 500) catch return;

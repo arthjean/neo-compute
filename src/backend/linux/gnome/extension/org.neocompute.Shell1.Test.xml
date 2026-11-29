@@ -29,6 +29,84 @@
       through Mutter's grab.
     -->
     <method name="SimulateRearm"/>
+    <!--
+      Every activation of the re-arm shortcut in the next ms milliseconds
+      counts as a press of a physical keyboard: a held shortcut (US-104).
+    -->
+    <method name="SimulateRearmHeld">
+      <arg name="ms" type="u" direction="in"/>
+    </method>
+    <!--
+      For ms milliseconds, the virtual input device named name counts as
+      physical in the foreground guard's classification of focus changes
+      and activation tokens (US-101): the selftest's own RemoteDesktop
+      session then plays the user's mouse.
+    -->
+    <method name="SimulatePhysicalDevice">
+      <arg name="name" type="s" direction="in"/>
+      <arg name="ms" type="u" direction="in"/>
+    </method>
+    <!-- Auto-repeats of the re-arm shortcut the extension dropped. -->
+    <method name="RearmRepeats">
+      <arg name="repeats" type="u" direction="out"/>
+    </method>
+    <!--
+      A gesture of the user that gives the focus to window id (US-101):
+      kind click, alt or super counts as a gesture that can change the focused
+      window, key as ordinary typing; the window is then activated as the
+      gesture would. focused: whether it had the focus within 250 ms.
+    -->
+    <method name="SimulateGesture">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="id" type="t" direction="in"/>
+      <arg name="focused" type="b" direction="out"/>
+    </method>
+    <!--
+      The witness of the background selftest (US-100): the focused window
+      (0: none), the pointer (stage coordinates), the changes of the
+      clipboard's owner since the extension's start, and the switches of
+      Mutter's last input device to a virtual device other than the one
+      WitnessMark named, with the last such device's name.
+    -->
+    <method name="Witness">
+      <arg name="focus" type="t" direction="out"/>
+      <arg name="x" type="i" direction="out"/>
+      <arg name="y" type="i" direction="out"/>
+      <arg name="clipboard" type="u" direction="out"/>
+      <arg name="foreign" type="u" direction="out"/>
+      <arg name="device" type="s" direction="out"/>
+    </method>
+    <!--
+      Names Mutter's last input device the user's (the selftest's own
+      RemoteDesktop session, which plays the user): its name, empty when
+      no device was seen yet.
+    -->
+    <method name="WitnessMark">
+      <arg name="device" type="s" direction="out"/>
+    </method>
+    <!--
+      The token probe (US-101): with on, records each startup sequence
+      Mutter adds or removes (an activation token) and each change of the
+      focused window, with the input event being processed; off stops.
+    -->
+    <method name="TraceTokens">
+      <arg name="on" type="b" direction="in"/>
+    </method>
+    <!-- The records since the last call, as a JSON array. -->
+    <method name="TokenTrace">
+      <arg name="trace" type="s" direction="out"/>
+    </method>
+    <!--
+      The notification titled title: whether it exists, its banner's
+      rectangle (stage pixels; zeros when not shown), and with activate,
+      activated as the Shell's click on it does, outside any input event.
+    -->
+    <method name="Notification">
+      <arg name="title" type="s" direction="in"/>
+      <arg name="activate" type="b" direction="in"/>
+      <arg name="found" type="b" direction="out"/>
+      <arg name="banner" type="(iiii)" direction="out"/>
+    </method>
     <!-- Activations of the re-arm shortcut: physical, and ignored (injected). -->
     <method name="RearmStats">
       <arg name="physical" type="u" direction="out"/>

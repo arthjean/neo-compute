@@ -221,6 +221,29 @@ Ce que l'audit a mesuré et ce que l'implémentation doit respecter :
 - Mesuré (contrôle `capture-label`) : le libellé est dans le flux de l'écran, en action comme en pause. Mutter 51.1 n'exclut aucun acteur du Shell d'un flux d'écran : il copie le plan de balayage, copie la vue, ou repeint la scène en n'en retirant que le curseur (`meta-stream-source-monitor.c`).
 - Décision : le libellé reste dans les images, centré dans la barre du haut, hors de la zone de travail. Il n'y cache le contenu d'aucune fenêtre ; seule une fenêtre plein écran, qui couvre la barre, a sous lui 27 px de hauteur cachés dans l'image. Le masquer pendant chaque capture ferait clignoter l'indicateur à chaque appel et coûterait une image du flux. Le contrôle `capture-no-label` devient `capture-label`.
 
+## Amendement du 2026-11-29 : origine d'un changement de focus (US-101)
+
+- Source : revue d'EP-026. Un clic sur une notification de la cible pendant une action était repris par la garde : le Shell ne donne pas le focus dans ce clic, il crée un jeton d'activation que l'application rend à Mutter plus tard, hors de tout événement d'entrée (`notificationDaemon.js` de GNOME Shell 51), et la garde n'y voyait aucun geste. Arthur a validé le 2026-11-29 la recommandation d'attribuer chaque changement de focus par son origine, et non par une coïncidence dans le temps, règle de la touche comprise (« Ok vas-y »).
+
+### Mesures de `neo-compute token-probe` (Mutter 51.1, GNOME Shell 51.1)
+
+- Notification du notifieur recouvert, sa bannière cliquée par une session RemoteDesktop : la séquence de démarrage du jeton naît pendant le clic (`BUTTON_RELEASE` en cours, horodatage du clic) ; le notifieur prend le focus 7 ms plus tard, hors événement ; la séquence est complétée dans la même milliseconde, après le changement de focus.
+- La même notification activée par le code du Shell hors événement : séquence d'horodatage 0, complétée, et Mutter refuse le focus.
+- `gtk_window_present` du notifieur recouvert : un jeton du client (identifiant en `_TIME0`), refusé.
+- Première fenêtre d'un nouveau processus (le lanceur ne donne aucun jeton) : GTK demande un jeton hors événement, complété 1 ms avant le changement de focus, accepté.
+- `Activate` (`Main.activateWindow` par D-Bus) : focus sans événement ni séquence.
+- `Meta.Window.get_startup_id()` vaut `null` sous Wayland, et `meta_display_get_startup_notification` est absente de la typelib : les séquences se lisent par `Shell.WindowTracker` (`startup-sequence-changed`), et un changement se rattache au jeton complété autour de lui.
+- La session `gnome` du lanceur active maintenant `org.gnome.Shell.Notifications`, le service de notifications que le Shell lance à son démarrage dans une vraie session : sans lui, `org.freedesktop.Notifications` n'avait pas de propriétaire.
+
+### Règle
+
+- Un changement de focus pendant un événement d'entrée suit la règle du geste de la décision 0013 : un clic, un toucher, une touche avec Alt ou Super, d'un périphérique physique.
+- Un changement hors événement est un geste quand un jeton que le Shell a créé pendant un clic, un toucher ou une touche quelconque d'un périphérique physique a vu sa séquence complétée au plus 100 ms avant lui. Toute touche compte : une touche que reçoit l'interface du Shell (Entrée dans la recherche de la vue d'ensemble) est une commande, pas du texte qui tombe dans une application. Un jeton du client, un jeton du Shell créé hors événement, et une fenêtre sans jeton ne sont pas des gestes : la garde rend le focus.
+- Les enregistrements de focus partent dans l'ordre, 20 ms après le premier en attente, une fois complétée la séquence d'un changement hors événement : l'exposition mesurée passe de 1,3 ms à 21,9 ms au pire (budget de 200 ms). Une erreur de classement compte comme un geste.
+- Limite acceptée : un jeton de geste complété moins de 100 ms avant un changement sans rapport fait compter celui-ci comme un geste ; c'est le sens sûr (on ne se bat jamais contre l'utilisateur).
+- Écartées : l'horodatage des seules activations de notification (des cas particuliers et une fenêtre de temps qui se trompe dans les deux sens), et un critère restreint aux clics qui donnent le focus dans l'événement.
+- Preuve : le contrôle `bg-guard-token` (la notification cliquée pendant une action : la souris de l'utilisateur, simulée physique par `SimulatePhysicalDevice` (P12), laisse le notifieur devant avec l'audit `"guard":"user"` ; un clic injecté est rendu).
+
 ## Mesures d'EP-022 (2026-11-20)
 
 Mesurées dans la session `gnome` du lanceur (gnome-shell 51.1 sans écran, `zig build session -- gnome selftest`).
@@ -483,3 +506,36 @@ Session `gnome` du lanceur, `zig build session -- gnome selftest`, binaire Debug
 - Libellé (`capture-label`) : présent dans le flux, en action (80,8 % des canaux de son rectangle changent) comme en pause (71,7 %). Placé à `m.y + 8`, il descendait jusqu'à y = 35 et entrait de 3 px dans la zone de travail (y = 32) : il est maintenant centré dans la barre du haut (823,2,273,27), et le contrôle `indicator` de US-094 reste `ok` (un clic sur son centre atteint le canevas plein écran dessous).
 - Un changement d'échelle ferme les flux d'écran de Mutter (mesuré : la capture suivante répondait l'arrêt par l'utilisateur). Un `Closed` à moins de 3 s d'un `MonitorsChanged` rouvre le flux sans pause.
 - Budgets en ReleaseFast : serveur `zig build -Doptimize=ReleaseFast`, son `setup` et un nouveau Shell dans une session `gnome`, fixture GTK au premier plan, 40 appels de chaque après un premier, deux séries. `ui_tree marks` de la fenêtre met 13,8 ms au p95, moins que `screenshot` de la fenêtre (10,1 et 9,6 ms) plus `ui_tree` (6,2 et 6,3 ms) : 2,5 et 2,2 ms en deçà, budget de 8 ms au-delà. `screenshot` de l'écran 1920x1080 met 11,9 et 12,4 ms au p95 (budget de 30 ms), contre 8,2 ms pour US-097 sans fixture ouverte ni hachage des tuiles.
+
+## Mesures d'EP-026 (2026-11-29)
+
+Session `gnome` du lanceur (gnome-shell 51.1 sans écran, écran virtuel 1920x1080 à l'échelle 1), `zig build session -- gnome selftest --background` en Debug, puis le même selftest d'un serveur ReleaseFast (`zig build -Doptimize=ReleaseFast --prefix <dossier>`, lancé par `zig build session -- gnome exec -- <dossier>/bin/neo-compute selftest --background`, qui fait son `setup` et redémarre le Shell). Code : `gnome/selftest_background.zig`, `gnome/foreground.zig`.
+
+### Leurre, utilisateur et témoin (US-100)
+
+- Le leurre est `gtk_fixture.py --role decoy --fullscreen --animate`, un autre processus que la fixture recouverte ; sa bande animée se redessine à chaque image. L'utilisateur est une session RemoteDesktop du selftest, distincte de celle du serveur, qui presse F15 toutes les 250 ms (4 F15 par seconde lus par le leurre).
+- Le témoin a sa propre connexion au bus et appelle `Witness` de `org.neocompute.Shell1.Test` toutes les 50 ms (50,1 ms mesurées) : fenêtre active, pointeur, nombre de changements de propriétaire du presse-papiers (`owner-changed` de `Meta.Selection`) et nombre de passages du dernier périphérique de Mutter à un périphérique virtuel autre que celui de l'utilisateur, nommé par `WitnessMark` (classement de US-083). Une touche du leurre autre que F15 est aussi une violation.
+- `bg-must-catch` : un clic d'une seconde session EI est vu (pointeur déplacé, un passage à « Virtual pointer device for seat »), avec l'échantillon avant et après.
+- `bg-loop` : 1 000 actions, `set_value` du champ et du curseur et `select` d'une ligne de liste, chacune lue dans le journal de la fixture (334 textes, 333 valeurs, 333 lignes), 0 violation, 0 session d'entrée ouverte par le serveur. GTK 4 retarde le clic d'un bouton de 250 ms et perd une activation qui arrive avant (`gtk_real_button_activate`) : `invoke` sur un bouton ne donne pas un effet par action à ce rythme, la boucle ne l'emploie donc pas (15 activations sur 334 au premier essai).
+
+### Garde du premier plan (US-101)
+
+- Une fenêtre que la fixture recouverte ouvre sans jeton d'activation s'affiche sans prendre le focus : la prévention du vol de focus de Mutter suffit. La garde est prouvée par une prise de focus simulée (`SimulateGesture`, `key`) : renvoyée au leurre par `Main.activateWindow` 10 fois sur 10, exposée 0,9 ms au p50 et 2,4 ms au pire (budget de 200 ms). Le délai court de la notification au fil du kill switch par le canal privé jusqu'au retour de `Activate`.
+- Règle du geste : l'extension lit l'événement Clutter en cours au moment de `notify::focus-window`, et hors événement le jeton d'activation qui a donné le focus (amendement « origine d'un changement de focus », qui porte l'exposition à 21 ms par l'attente de 20 ms). Un clic, Alt ou Super d'un périphérique à nœud est un geste ; les gestes simulés `click`, `alt` et `super` ne sont pas restaurés, le résultat le dit et l'audit porte `"guard":"user"`.
+- `guard_late` : une prise de focus 300 ms après le retour de l'action est rendue en 1,1 ms ; l'appel suivant porte « Premier plan pris par ... après l'action précédente » et l'audit `"guard_late":"restored"`.
+- `app_launch` : la nouvelle fenêtre prend le focus 21 fois sur 21 (audit 4.1 confirmé), rendu chaque fois en 2 ms au plus. `window_set` `state: normal` restaure 20 fois sur 20 sans changer le focus.
+
+### Cible, recouvrement, stabilisation (US-102)
+
+- `{occluded}` sous le leurre, absent leurre minimisé et avec une bande de 16 px visible, présent sous une couverture plus grande. Une action sans effet AT-SPI sous le leurre animé se stabilise en 50 ms au p95 (budget de 150 ms) : la stabilisation lit le compteur AT-SPI, jamais l'écran. Une cible fermée pendant l'action : l'appel suivant répond « Fenêtre cible fermée : rappelle window_list », le suivant n'a plus de cible.
+
+### Capture recouverte et état suspendu (US-103)
+
+- Mutter accepte une fenêtre de 2560x1440 sur l'écran de 1920x1080 quand son contenu demande cette taille (`--min-size`, `set_size_request`) ; une taille par défaut seule est ramenée à l'écran, et `auto-maximize` maximise une fenêtre presque aussi grande que lui.
+- `suspend_state` de `Meta.Window` n'est pas dans la typelib mais se lit en JavaScript ; une fenêtre recouverte passe à 3 (`suspended`) en 3,1 à 3,4 s, et son client ne dessine plus (aucun `drawn` en 600 ms après un changement de couleur). Un flux ScreenCast de la fenêtre fait redessiner son client, alors que Mutter rapporte toujours 3 : le backend ne déclare donc `suspended` qu'une fenêtre qu'aucun flux n'enregistre, et l'image porte « Fenêtre recouverte : le compositeur a suspendu son application, l'image peut être figée. Rappelle screenshot dans un instant : la capture la fait redessiner. » Texte distinct de `frozen_image`, qui nomme Chromium et conseille une bande de 16 px.
+- La première image d'une fenêtre suspendue montrait l'ancienne couleur dans une passe ReleaseFast sur quatre, déjà la nouvelle dans les autres et en Debug : le flux réveille le client, parfois avant sa première image. La ligne reste donc une précaution, et l'image suivante, sans elle, est toujours à jour. Le changement de couleur part 500 ms après l'état 3 : envoyé aussitôt, le client l'a dessiné une fois, avant d'avoir appliqué l'état. `screenshot` de la fenêtre de 2560x1440 recouverte : 15,2 ms au p50 et 16,2 ms au p95 en ReleaseFast (budget `bg-capture` de 60 ms), 299 ms au p95 en Debug (réduction et JPEG du cœur en Debug).
+
+### Raccourci et libellé (US-104)
+
+- Mutter répète un raccourci tenu, même d'un clavier EI : 34 activations en 1,5 s, chacune marquée `FLAG_REPEATED`. L'extension les écarte et les compte (`RearmRepeats`) : une seule bascule, en 0,2 ms après la touche (budget de 100 ms) ; un second appui réarme en 0,3 ms. Le raccourci d'un clavier injecté ne bascule rien.
+- En mode arrière-plan, un mouvement physique de 40 px, une touche physique simulée et un Échap réel ne mettent pas en pause ; Échap arrive au leurre. Le libellé seul lit « neo-compute is acting in the background: Ctrl+Alt+Shift+N pauses », affiché et non réactif.

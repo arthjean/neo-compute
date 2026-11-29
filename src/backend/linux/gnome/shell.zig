@@ -76,7 +76,13 @@ pub const Window = struct {
     a11y_path: []const u8,
     kind: u32,
     skip_taskbar: bool,
+    /// Mutter's suspend state: 1 active, 2 hidden, 3 suspended (hidden for
+    /// 3 s: its client gets no frame callback and draws nothing), 0 when
+    /// this Mutter has none.
+    suspend_state: u32,
 };
+
+pub const suspended: u32 = 3;
 
 /// Meta.WindowType values.
 pub const WindowType = struct {

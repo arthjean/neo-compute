@@ -108,7 +108,7 @@
             .source = "neocompute",
             .file = "org.neocompute.Shell1.Test.xml",
             .interface = "org.neocompute.Shell1.Test",
-            .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts", "CaptureScreen", "CaptureWindow", "GetDataReaches", "WatchDamage", "DamageCount", "SharingIndicator", "StopSharing" },
+            .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts", "CaptureScreen", "CaptureWindow", "GetDataReaches", "WatchDamage", "DamageCount", "SharingIndicator", "StopSharing", "SimulateRearmHeld", "RearmRepeats", "SimulateGesture", "Witness", "WitnessMark", "TraceTokens", "TokenTrace", "Notification", "SimulatePhysicalDevice" },
         },
         // AT-SPI (EP-023): the accessibility bus, its registry and the
         // interfaces of the elements the backend reads and acts on.

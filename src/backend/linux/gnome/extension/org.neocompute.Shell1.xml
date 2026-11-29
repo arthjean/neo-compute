@@ -22,10 +22,12 @@
       buffer (x y w h), monitor, stacking rank (0: top), minimized,
       focused, workspace (-1: every workspace), on the active workspace,
       maximized, transient_for (0: none), a11y-dbus-name,
-      a11y-object-path, window type, skip_taskbar.
+      a11y-object-path, window type, skip_taskbar, suspend state (1
+      active, 2 hidden, 3 suspended: hidden for 3 s, its client gets no
+      frame callback; 0 when Mutter has no such property).
     -->
     <method name="ListWindows">
-      <arg name="windows" type="a(tsssu(iiii)(iiii)iibbibbtssub)" direction="out"/>
+      <arg name="windows" type="a(tsssu(iiii)(iiii)iibbibbtssubu)" direction="out"/>
     </method>
     <!-- Main.activateWindow: whether the window has the focus on return. -->
     <method name="Activate">
@@ -98,15 +100,25 @@
       amendment of 2026-11-24). channel is one end of a SOCK_SEQPACKET
       socket pair the caller made; the extension writes to it, never to the
       bus, one record (little endian) per event, to every channel open:
-        u8 type (1 physical input, 2 re-arm), u8 kind (0 pointer, 1 key,
-        2 touch, 3 tablet), 6 zero bytes, u64 seq, u64 time_ms, i32 x,
-        i32 y (32 bytes), then for a physical input the device's name
-        (UTF-8, at most 96 bytes).
+        u8 type (1 physical input, 2 re-arm, 3 focus), u8 kind (0 pointer,
+        1 key, 2 touch, 3 tablet), 6 zero bytes, u64 seq, u64 time_ms,
+        i32 x, i32 y (32 bytes), then for a physical input the device's
+        name (UTF-8, at most 96 bytes).
       A physical input is a switch of Mutter's last input device to one
       with a device node: seq is the new InputState seq, time_ms the
       Clutter time of the event, x and y the pointer then (stage
       coordinates). A re-arm is the shortcut pressed on a physical keyboard:
-      seq counts such presses, the other fields are zero. A channel that is
+      seq counts such presses, the other fields are zero. A focus record
+      (US-101) is a change of the focused window (notify::focus-window):
+      seq is its Mutter id (0: none), time_ms CLOCK_MONOTONIC in ms, x its
+      process id (0: unknown), y zero, and kind 1 when a gesture of the
+      user made the change: inside a click or a touch, or a key with Alt or
+      Super, from a device with a node; or, outside any event, with an
+      activation token the Shell made inside a click, a touch or a key of
+      such a device (a notification, the dash, the overview's search),
+      whose startup sequence completed at most 100 ms before; 0 otherwise.
+      Focus records go out in order, 20 ms after the first one waiting. A
+      channel that is
       full or closed is closed, and so is a caller's channel when its
       connection goes or it opens another. The caller sets SO_PASSCRED on
       its end: the kernel then names the process of each record, which must
@@ -123,7 +135,7 @@
       Mutter refuses the grab (a shortcut GNOME already binds). A press
       from a physical keyboard is a re-arm record on every input channel
       (OpenInputChannel); one from an injected keyboard (EI) is counted
-      only.
+      only, and an auto-repeat of a held shortcut is dropped.
     -->
     <method name="SetRearm">
       <arg name="accelerator" type="s" direction="in"/>

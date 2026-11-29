@@ -52,6 +52,23 @@ const LABEL_BASE = 'font-weight: bold; font-size: 11pt; padding: 4px 12px; borde
 const RECORD_SIZE = 32;
 const RECORD_PHYSICAL = 1;
 const RECORD_REARM = 2;
+const RECORD_FOCUS = 3;
+// A focus record's kind: the focus moved inside the processing of a
+// gesture of the user that can change the focused window.
+const FOCUS_GESTURE = 1;
+// Meta.WindowSuspendState, which the typelib does not describe: a window
+// hidden for 3 s is suspended, its client gets no frame callback.
+const SUSPEND_STATES = 3;
+// A focus record goes out this long after the change (US-101): a window
+// that takes the focus with an activation token does so outside any input
+// event, and Mutter completes the token's startup sequence in the same
+// dispatch, before or after the change (measured: 1 ms before, 0 ms after).
+const FOCUS_SETTLE_MS = 20;
+// A token completed this long before a focus change outside any event
+// still explains it.
+const TOKEN_SLACK_MS = 100;
+// A startup sequence no signal names for this long is forgotten.
+const TOKEN_KEEP_MS = 10000;
 const KINDS = {pointer: 0, key: 1, touch: 2, tablet: 3};
 
 // A physical input's record ends with its device's name, cut to
@@ -121,13 +138,30 @@ export default class NeoComputeExtension extends Extension {
             });
         this._lastDevice = global.backend.connect('last-device-changed',
             (_backend, device) => this._classify(device));
+        // The foreground guard of the background mode (US-101): each change
+        // of the focused window goes to the input channels, with whether a
+        // gesture of the user made it.
+        this._simulatedGesture = null;
+        this._simulatedDevice = null;
+        this._pendingFocus = [];
+        this._focusFlush = 0;
+        this._focusSignal = global.display.connect('notify::focus-window', () => this._onFocus());
+        // Activation tokens (US-101): Mutter's startup sequences, as the
+        // Shell relays them, each classified when it appears by the input
+        // event that made it (a notification, the dash, the overview).
+        this._tokens = new Map();
+        this._tracker = Shell.WindowTracker.get_default();
+        this._sequenceSignal = this._tracker.connect('startup-sequence-changed',
+            (_tracker, sequence) => this._onSequence(sequence));
         // The re-arm shortcut (US-094): Mutter names the source device of
         // the key event that activated it.
         this._rearm = null;
         this._rearmSeq = 0;
         this._rearmPhysical = 0;
         this._rearmIgnored = 0;
+        this._rearmRepeats = 0;
         this._simulatedRearm = false;
+        this._simulatedRearmUntil = 0;
         this._accelerator = global.display.connect('accelerator-activated',
             (_display, action, device) => this._onAccelerator(action, device));
         this._label = null;
@@ -145,6 +179,12 @@ export default class NeoComputeExtension extends Extension {
         this._hooks = null;
         this._ungrab();
         global.display.disconnect(this._accelerator);
+        global.display.disconnect(this._focusSignal);
+        this._tracker.disconnect(this._sequenceSignal);
+        if (this._focusFlush)
+            GLib.source_remove(this._focusFlush);
+        this._focusFlush = 0;
+        this._pendingFocus = [];
         this._label?.destroy();
         this._label = null;
         global.backend.disconnect(this._lastDevice);
@@ -313,11 +353,22 @@ export default class NeoComputeExtension extends Extension {
                     w.is_on_all_workspaces() ? -1 : (w.get_workspace()?.index() ?? -1),
                     w.located_on_workspace(active), w.is_maximized(),
                     parent ? parent.get_id() : 0, w.a11y_dbus_name ?? '', w.a11y_object_path ?? '',
-                    w.get_window_type(), w.is_skip_taskbar(),
+                    w.get_window_type(), w.is_skip_taskbar(), this._suspendState(w),
                 ]);
             }
-            return new GLib.Variant('(a(tsssu(iiii)(iiii)iibbibbtssub))', [out]);
+            return new GLib.Variant('(a(tsssu(iiii)(iiii)iibbibbtssubu))', [out]);
         });
+    }
+
+    // Meta.Window's suspend-state property (1 active, 2 hidden, 3
+    // suspended), 0 when this Mutter has none.
+    _suspendState(w) {
+        try {
+            const v = w.suspend_state;
+            return typeof v === 'number' && v >= 0 && v <= SUSPEND_STATES ? v : 0;
+        } catch {
+            return 0;
+        }
     }
 
     ActivateAsync([id], invocation) {
@@ -447,6 +498,7 @@ export default class NeoComputeExtension extends Extension {
         if (!device)
             return;
         const node = device.get_device_node() ?? '';
+        this._hooks?.lastDevice(device);
         this.recordInput(device.get_device_name() ?? '?', node, this._kind(device));
     }
 
@@ -481,6 +533,175 @@ export default class NeoComputeExtension extends Extension {
         this._lastPhysicalMs = t > 0 ? t : Math.floor(GLib.get_monotonic_time() / 1000);
         const [x, y] = at ?? global.get_pointer();
         this._send(record(RECORD_PHYSICAL, KINDS[kind] ?? KINDS.pointer, this._physicalSeq, this._lastPhysicalMs, x, y, name));
+    }
+
+    // ------------------------------------------------------------ foreground guard (US-101)
+
+    // What made a change of the focused window (decision 0014, amendment
+    // of US-101): 'gesture', a gesture of the user that can change the
+    // focused window (decision 0013: a click or a touch, or a key with Alt
+    // or Super, from a physical device); 'event', any other input event,
+    // ordinary typing among them; 'none', no event: a window that maps, or
+    // takes the focus with an activation token, which `_flushFocus` judges
+    // by the token. An error counts as the user's: never fight the user.
+    _focusCause() {
+        const simulated = this._simulatedGesture;
+        if (simulated) {
+            this._simulatedGesture = null;
+            GLib.source_remove(simulated.timer);
+            return simulated.kind === 'key' ? 'event' : 'gesture';
+        }
+        try {
+            const e = Clutter.get_current_event();
+            if (!e)
+                return 'none';
+            return this._isGesture(e) ? 'gesture' : 'event';
+        } catch {
+            return 'gesture';
+        }
+    }
+
+    // Whether `device` is physical: it has a device node, or the test
+    // hooks of testHooks.js name it so.
+    _isPhysical(device) {
+        if ((device?.get_device_node() ?? '') !== '')
+            return true;
+        const simulated = this._simulatedDevice;
+        return simulated !== null && GLib.get_monotonic_time() < simulated.until &&
+            (device?.get_device_name() ?? '') === simulated.name;
+    }
+
+    _isGesture(e) {
+        if (!this._isPhysical(e.get_source_device()))
+            return false;
+        switch (e.type()) {
+        case Clutter.EventType.BUTTON_PRESS:
+        case Clutter.EventType.BUTTON_RELEASE:
+        case Clutter.EventType.TOUCH_BEGIN:
+        case Clutter.EventType.TOUCH_END:
+            return true;
+        case Clutter.EventType.KEY_PRESS:
+        case Clutter.EventType.KEY_RELEASE: {
+            const mods = Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
+            if (e.get_state() & mods)
+                return true;
+            const sym = e.get_key_symbol();
+            return sym === Clutter.KEY_Super_L || sym === Clutter.KEY_Super_R || sym === Clutter.KEY_Alt_L || sym === Clutter.KEY_Alt_R;
+        }
+        default:
+            return false;
+        }
+    }
+
+    // Whether a token made now comes from the user (decision 0014,
+    // amendment of US-101): the Shell makes one inside the processing of a
+    // physical click, touch or key on its own interface (a notification,
+    // the dash, the overview's search), any key, since that key is a
+    // command to the Shell, not text that lands in an application. A
+    // client's own token, the launcher's absence of one, and the Shell's
+    // tokens made outside any event are not the user's.
+    _tokenGesture() {
+        try {
+            const e = Clutter.get_current_event();
+            if (!e || !this._isPhysical(e.get_source_device()))
+                return false;
+            switch (e.type()) {
+            case Clutter.EventType.BUTTON_PRESS:
+            case Clutter.EventType.BUTTON_RELEASE:
+            case Clutter.EventType.TOUCH_BEGIN:
+            case Clutter.EventType.TOUCH_END:
+            case Clutter.EventType.KEY_PRESS:
+            case Clutter.EventType.KEY_RELEASE:
+                return true;
+            default:
+                return false;
+            }
+        } catch {
+            return true;
+        }
+    }
+
+    // Each startup sequence the Shell relays: classified when first seen,
+    // its completion (the client gave the token back to Mutter) timed.
+    _onSequence(sequence) {
+        const now = Math.floor(GLib.get_monotonic_time() / 1000);
+        let id = '';
+        try {
+            id = sequence.get_id() ?? '';
+        } catch {}
+        let token = this._tokens.get(id);
+        if (!token) {
+            token = {gesture: this._tokenGesture(), completedMs: 0, seenMs: now};
+            this._tokens.set(id, token);
+        }
+        token.seenMs = now;
+        try {
+            if (sequence.get_completed() && token.completedMs === 0)
+                token.completedMs = now;
+        } catch {}
+        for (const [key, t] of this._tokens) {
+            if (now - t.seenMs > TOKEN_KEEP_MS)
+                this._tokens.delete(key);
+        }
+    }
+
+    // Used by testHooks.js: for `ms`, the virtual
+    // device named `name` counts as physical.
+    simulatePhysicalDevice(name, ms) {
+        this._simulatedDevice = {name, until: GLib.get_monotonic_time() + ms * 1000};
+    }
+
+    // Used by testHooks.js (SimulateGesture): the next focus change counts
+    // as made by a gesture of `kind` (click, alt, or key: ordinary typing).
+    simulateGesture(kind) {
+        if (this._simulatedGesture)
+            GLib.source_remove(this._simulatedGesture.timer);
+        const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+            this._simulatedGesture = null;
+            return GLib.SOURCE_REMOVE;
+        });
+        this._simulatedGesture = {kind, timer};
+    }
+
+    // A focus record: the focused window's id and process, the time of the
+    // change, and whether a gesture of the user made it. The guard of the
+    // server decides. Records go out in order, FOCUS_SETTLE_MS after the
+    // first one waiting, once the token of a change outside any event is
+    // complete.
+    _onFocus() {
+        const w = global.display.focus_window;
+        const cause = this._focusCause();
+        if (!this._channels || this._channels.size === 0)
+            return;
+        this._pendingFocus.push({
+            id: w ? w.get_id() : 0,
+            pid: w ? Math.max(w.get_pid(), 0) : 0,
+            ms: Math.floor(GLib.get_monotonic_time() / 1000),
+            cause,
+        });
+        if (!this._focusFlush) {
+            this._focusFlush = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FOCUS_SETTLE_MS, () => {
+                this._focusFlush = 0;
+                this._flushFocus();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
+    _flushFocus() {
+        const now = Math.floor(GLib.get_monotonic_time() / 1000);
+        const pending = this._pendingFocus;
+        this._pendingFocus = [];
+        for (const f of pending) {
+            let gesture = f.cause === 'gesture';
+            if (f.cause === 'none') {
+                for (const t of this._tokens.values()) {
+                    if (t.gesture && t.completedMs !== 0 && t.completedMs >= f.ms - TOKEN_SLACK_MS && t.completedMs <= now)
+                        gesture = true;
+                }
+            }
+            this._send(record(RECORD_FOCUS, gesture ? FOCUS_GESTURE : 0, f.id, f.ms, f.pid, 0));
+        }
     }
 
     // ------------------------------------------------------------ input channel (US-094)
@@ -601,7 +822,19 @@ export default class NeoComputeExtension extends Extension {
     _onAccelerator(action, device) {
         if (!this._rearm || action !== this._rearm.action)
             return;
-        const simulated = this._simulatedRearm;
+        // A held shortcut toggles once (US-104, the swallow rule of
+        // hooks.zig): its auto-repeats are dropped. Mutter repeats a held
+        // key, an EI one too (34 activations in 1.5 s, decision 0014), and
+        // flags each repeat.
+        let repeated = false;
+        try {
+            repeated = (Clutter.get_current_event()?.get_flags() ?? 0) & Clutter.EventFlags.FLAG_REPEATED;
+        } catch {}
+        if (repeated) {
+            this._rearmRepeats++;
+            return;
+        }
+        const simulated = this._simulatedRearm || GLib.get_monotonic_time() < this._simulatedRearmUntil;
         this._simulatedRearm = false;
         if ((device?.get_device_node() ?? '') === '' && !simulated) {
             this._rearmIgnored++;
@@ -617,8 +850,18 @@ export default class NeoComputeExtension extends Extension {
         this._simulatedRearm = true;
     }
 
+    // Used by testHooks.js (SimulateRearmHeld): every activation of the
+    // next `ms` counts as a press of a physical keyboard.
+    simulateRearmFor(ms) {
+        this._simulatedRearmUntil = GLib.get_monotonic_time() + ms * 1000;
+    }
+
     rearmStats() {
         return [this._rearmPhysical, this._rearmIgnored];
+    }
+
+    rearmRepeats() {
+        return this._rearmRepeats;
     }
 
     SetRearmAsync([accelerator], invocation) {

@@ -35,6 +35,7 @@ const ei = @import("linux/wire/ei.zig");
 const sock = @import("linux/wire/sock.zig");
 const screencast = @import("linux/gnome/screencast.zig");
 const gnome_clipboard = @import("linux/gnome/clipboard.zig");
+const foreground = @import("linux/gnome/foreground.zig");
 
 pub const Linux = struct {
     /// Instructions and added tool descriptions of the Linux server (D7).
@@ -121,6 +122,9 @@ pub const Linux = struct {
     /// GNOME's clipboard, its RemoteDesktop session opened at the first
     /// use (US-098).
     clip: ?*gnome_clipboard.Clipboard = null,
+    /// The foreground guard of the background mode (US-101): the kill
+    /// switch's thread hears the focus changes and acts through it.
+    fg: foreground.Foreground,
 
     pub const Options = struct {
         /// The library dlopen loads for keyboard layouts.
@@ -142,7 +146,7 @@ pub const Linux = struct {
     }
 
     pub fn initWith(gpa: std.mem.Allocator, io: std.Io, options: Options) Linux {
-        var self: Linux = .{ .windows = .init(gpa), .io = io, .gpa = gpa, .detect_arena = .init(gpa), .call_arena = .init(gpa), .scan_arena = .init(gpa), .session = options.session };
+        var self: Linux = .{ .windows = .init(gpa), .io = io, .gpa = gpa, .detect_arena = .init(gpa), .call_arena = .init(gpa), .scan_arena = .init(gpa), .session = options.session, .fg = .{ .io = io } };
         self.xkb = xkb.Lib.load(options.xkb_library);
         self.caps.keyboard = self.xkb != null;
         self.pipewire = screencast.Lib.load(options.pipewire_library);
@@ -184,6 +188,11 @@ pub const Linux = struct {
     /// `neo-compute selftest` in a test session (EP-021).
     pub const selftest = @import("linux/selftest.zig").run;
 
+    /// `neo-compute selftest --background` in a gnome test session
+    /// (EP-026): the background mode against a covered fixture, under a
+    /// decoy and a witness.
+    pub const selftestBackground = @import("linux/gnome/selftest_background.zig").run;
+
     /// P5 (US-081): a selftest injects input, so outside a test session of
     /// tools/linux-session it needs `--real-session`.
     pub fn selftestAllowed(map: *const std.process.Environ.Map, real_session: bool) ?[]const u8 {
@@ -199,6 +208,9 @@ pub const Linux = struct {
 
     /// `neo-compute capture-probe` (US-095, A25).
     pub const captureProbe = @import("linux/gnome/capture_probe.zig").run;
+
+    /// `neo-compute token-probe` (US-101): where a focus change comes from.
+    pub const tokenProbe = @import("linux/gnome/token_probe.zig").run;
 
     /// The policy file and the audit folder (US-070): XDG base
     /// directories, the audit folder created with mode 0700.
@@ -372,6 +384,9 @@ pub const Linux = struct {
         const ks = self.gpa.create(killswitch.KillSwitch) catch return;
         in.epoch = &control.epoch;
         ks.init(self.gpa, self.io, self.session.?, control, in, rearm, self.label);
+        // The kill switch's thread holds these addresses: the backend no
+        // longer moves once its kill switch starts.
+        ks.fg = &self.fg;
         ks.start() catch |e| {
             std.debug.print("neo-compute: kill switch unavailable ({t}): real input is refused\n", .{e});
             self.gpa.destroy(ks);
@@ -382,6 +397,7 @@ pub const Linux = struct {
         in.cancel = &control.cancel;
         in.locked = &ks.locked;
         in.armed = &ks.armed;
+        self.fg.listening = &ks.armed;
         self.kill = ks;
     }
 
@@ -392,6 +408,7 @@ pub const Linux = struct {
             in.armed = null;
         }
         ks.deinit();
+        self.fg.listening = null;
         self.gpa.destroy(ks);
         self.kill = null;
     }
@@ -1053,22 +1070,27 @@ pub const Linux = struct {
                 .other_desktop = other,
             });
         }
-        if (stack) |to| to.* = try layersOf(arena, seen);
+        if (stack) |to| to.* = try self.layersOf(arena, seen);
         return out.items;
     }
 
-    fn layersOf(arena: std.mem.Allocator, seen: []const Seen) error{OutOfMemory}![]const display.Layer {
+    /// A window Mutter suspended (hidden for 3.8 s, audit 5.2) draws
+    /// nothing, unless a ScreenCast stream records it: the stream makes its
+    /// client draw again, though Mutter still reports it suspended
+    /// (measured, decision 0014). Only an unrecorded one is `suspended`.
+    fn layersOf(self: *const Linux, arena: std.mem.Allocator, seen: []const Seen) error{OutOfMemory}![]const display.Layer {
         var out: std.ArrayList(display.Layer) = .empty;
         for (seen) |s| {
             if (!gnome.shown(s.w)) continue;
-            try out.append(arena, .{ .handle = s.handle, .rect = s.rect, .outer = s.rect, .counted = !shell.popup(s.w) });
+            const recorded = if (self.cast) |sc| sc.recording(s.w.id) else false;
+            try out.append(arena, .{ .handle = s.handle, .rect = s.rect, .outer = s.rect, .counted = !shell.popup(s.w), .suspended = s.w.suspend_state == shell.suspended and !recorded });
         }
         return out.items;
     }
 
     pub fn windowLayers(self: *Linux, arena: std.mem.Allocator) []const display.Layer {
         const seen = self.readWindows(arena, .window_list) orelse return &.{};
-        return layersOf(arena, seen) catch &.{};
+        return self.layersOf(arena, seen) catch &.{};
     }
 
     pub fn visibleWindows(self: *Linux, arena: std.mem.Allocator) error{OutOfMemory}![]const display.VisibleWindow {
@@ -1239,25 +1261,58 @@ pub const Linux = struct {
 
     // ---------------------------------------------------------------- foreground guard
 
+    /// Arms the foreground guard for the action that begins (US-101): from
+    /// now on the kill switch's thread gives the focus back when a window
+    /// of the session's target takes it with no gesture of the user.
+    /// Without that thread, the dispatcher's look after the action still
+    /// restores. Never a gap: the guard is the dispatcher's, not the tool's.
     pub fn guardArm(self: *Linux, watch: *guard.Watch) void {
-        _ = watch;
-        self.gap("guardArm");
+        self.armGuard(watch, null);
     }
 
+    /// Leaves the guard armed for `ms` after the action ended
+    /// (`guard.linger_ms`): a dialog may come once the tool returned.
     pub fn guardLinger(self: *Linux, watch: *guard.Watch, ms: u32) void {
-        _ = .{ watch, ms };
-        self.gap("guardLinger");
+        self.armGuard(watch, ms);
     }
 
+    fn armGuard(self: *Linux, watch: *guard.Watch, ms: ?u32) void {
+        const g = if (self.gnome) |*g| g else return;
+        const list = g.windows(self.scratch()) orelse {
+            g.failure = null;
+            return;
+        };
+        var w: foreground.Foreground.Windows = .{ .prev_id = 0, .home_pid = 0, .target_pid = 0 };
+        const prev = gnome.idOf(self.windows.idOf(watch.prev) orelse return) orelse return;
+        const target: ?u64 = if (watch.target != 0) if (self.windows.idOf(watch.target)) |t| gnome.idOf(t) else null else null;
+        for (list) |win| {
+            if (win.id == prev) {
+                w.prev_id = win.id;
+                w.home_pid = win.pid;
+            }
+            if (target != null and win.id == target.?) w.target_pid = win.pid;
+        }
+        if (w.prev_id == 0) return;
+        self.fg.arm(watch, w, ms);
+    }
+
+    /// Disarms it, once a restoration in progress has ended. Whether a
+    /// gesture of the user changed the focused window since shortly before
+    /// the action began; null without the kill switch's channel.
     pub fn guardDisarm(self: *Linux) ?bool {
-        self.gap("guardDisarm");
-        return null;
+        return self.fg.disarm();
     }
 
+    /// Gives the focus back to `window` (US-101): Main.activateWindow,
+    /// without injected input. Never a refusal of the tool it follows.
     pub fn restoreForeground(self: *Linux, window: u64) bool {
-        _ = window;
-        self.gap("restoreForeground");
-        return false;
+        const g = if (self.gnome) |*g| g else return false;
+        const id = gnome.idOf(self.windows.idOf(window) orelse return false) orelse return false;
+        const focused = g.activate(id) orelse {
+            g.failure = null;
+            return false;
+        };
+        return focused;
     }
 
     // ---------------------------------------------------------------- processes
@@ -1517,9 +1572,20 @@ pub const Linux = struct {
     /// Chromium accessibility flag stays off until US-113; `show` waits
     /// for the background mode of EP-026.
     pub fn launchApp(self: *Linux, arena: std.mem.Allocator, app: apps.App, show: apps.Show, cancel: *const std.atomic.Value(bool)) apps.Launch {
-        _ = .{ self, show, cancel };
+        _ = cancel;
         const id = std.mem.concat(arena, u8, &.{ app.aumid, ".desktop" }) catch return .{ .unavailable = out_of_memory };
-        return started(launch.request(arena, .{ .id = id, .chromium_a11y = false }));
+        return self.launchedBy(started(launch.request(arena, .{ .id = id, .chromium_a11y = false })), show);
+    }
+
+    /// GNOME focuses every new window (audit 4.1: 21 of 21): in background
+    /// mode the guard learns the launched process, whose window it then
+    /// sends back behind the user's (US-101).
+    fn launchedBy(self: *Linux, l: apps.Launch, show: apps.Show) apps.Launch {
+        if (show == .no_activate) switch (l) {
+            .ok => |pid| if (pid) |p| self.fg.launched(p),
+            else => {},
+        };
+        return l;
     }
 
     pub fn appExe(self: *Linux, arena: std.mem.Allocator, app: apps.App) ?[]const u8 {
@@ -1533,14 +1599,14 @@ pub const Linux = struct {
     /// and that application read again from the file as it is now, then
     /// the launcher given the entry's id and the absolute path.
     pub fn openPath(self: *Linux, path: []const u8, show: apps.Show, cancel: *const std.atomic.Value(bool)) apps.Launch {
-        _ = .{ show, cancel };
+        _ = cancel;
         const env = self.session orelse return .{ .unavailable = no_environment };
         const arena = self.scratch();
         const doc = mime.document(arena, env, path);
         if (doc.kind == .missing) return .{ .unavailable = std.fmt.allocPrint(arena, "Introuvable : {s}. Vérifie le chemin d'un fichier ou d'un dossier existant.", .{path}) catch out_of_memory };
         if (doc.program) |what| return .{ .unavailable = core.launch.deniedMessage(arena, what) };
         const app = doc.app orelse return .{ .unavailable = core.launch.noApplication(arena, doc.type) };
-        return started(launch.request(arena, .{ .id = app.id, .args = &.{doc.full} }));
+        return self.launchedBy(started(launch.request(arena, .{ .id = app.id, .args = &.{doc.full} })), show);
     }
 
     /// The application that opens files of extension `ext`, by its name
@@ -1658,6 +1724,9 @@ test {
     _ = gnome_input;
     _ = killswitch;
     _ = @import("linux/gnome/channel.zig");
+    _ = foreground;
+    _ = @import("linux/gnome/selftest_background.zig");
+    _ = @import("linux/gnome/token_probe.zig");
     _ = @import("linux/atspi/roles.zig");
     _ = @import("linux/atspi/refs.zig");
     _ = @import("linux/atspi/events.zig");

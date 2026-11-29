@@ -1,8 +1,8 @@
 //! The kill switch's private input channel (US-094, decision 0014,
 //! amendment of 2026-11-24): one end of a `SOCK_SEQPACKET` socket pair
 //! handed to the verified extension (`OpenInputChannel`), which writes a
-//! record per physical input and per re-arm: 32 bytes, then the device's
-//! name for a physical input. Nothing of it crosses
+//! record per physical input, per re-arm and per change of the focused
+//! window: 32 bytes, then the device's name for a physical input. Nothing of it crosses
 //! the session bus: a signal reaches every connection that asks, and a
 //! monitor (`BecomeMonitor`) reads even a unicast one.
 //!
@@ -33,7 +33,13 @@ pub const Record = union(enum) {
     physical: struct { kind: Kind, seq: u64, time_ms: u64, x: i32, y: i32, device: []const u8 },
     /// The re-arm shortcut on a physical keyboard: the count of presses.
     rearm: u64,
+    /// The focused window changed (US-101): its Mutter id (0: none) and
+    /// process (0: unknown), CLOCK_MONOTONIC in ms, and whether a gesture
+    /// of the user that can change the focused window made the change.
+    focus: Focus,
 };
+
+pub const Focus = struct { window: u64, pid: u32, time_ms: u64, gesture: bool };
 
 /// One record of the extension's layout (org.neocompute.Shell1.xml); null
 /// for any other size or type.
@@ -50,6 +56,12 @@ pub fn decode(bytes: []const u8) ?Record {
             .device = bytes[record_size..],
         } },
         2 => if (bytes.len == record_size) .{ .rearm = seq } else null,
+        3 => if (bytes.len == record_size) .{ .focus = .{
+            .window = seq,
+            .pid = @bitCast(std.mem.readInt(i32, bytes[24..28], .little)),
+            .time_ms = std.mem.readInt(u64, bytes[16..24], .little),
+            .gesture = bytes[1] & 1 != 0,
+        } } else null,
         else => null,
     };
 }
@@ -191,6 +203,20 @@ test "a record of the extension's layout decodes, any other does not" {
     rearm[0] = 2;
     std.mem.writeInt(u64, rearm[8..16], 3, .little);
     try testing.expectEqual(@as(u64, 3), decode(&rearm).?.rearm);
+    var focus = rearm;
+    focus[0] = 3;
+    focus[1] = 1;
+    std.mem.writeInt(u64, focus[8..16], 0x2a, .little);
+    std.mem.writeInt(u64, focus[16..24], 77, .little);
+    std.mem.writeInt(i32, focus[24..28], 4242, .little);
+    const f = decode(&focus).?.focus;
+    try testing.expectEqual(@as(u64, 0x2a), f.window);
+    try testing.expectEqual(@as(u32, 4242), f.pid);
+    try testing.expectEqual(@as(u64, 77), f.time_ms);
+    try testing.expect(f.gesture);
+    var long_focus: [record_size + 1]u8 = @splat(0);
+    long_focus[0] = 3;
+    try testing.expect(decode(&long_focus) == null);
     rearm[0] = 9;
     try testing.expect(decode(&rearm) == null);
     try testing.expect(decode(rearm[0..31]) == null);

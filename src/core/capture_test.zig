@@ -380,3 +380,23 @@ test "the image of a covered Chromium window says it may show an old frame" {
     h.backend.chromium_windows = &.{};
     try testing.expectEqualStrings(window_text, text(try h.call("screenshot", "{}")));
 }
+
+test "the image of a window whose client the compositor suspended says it may be frozen" {
+    var h: Harness = .{};
+    background(&h);
+    defer h.deinit();
+    const desk = [_]display.WindowInfo{
+        .{ .handle = 0xc0, .title = "Leurre", .exe = "python3", .pid = 50, .rect = .{ .x = 0, .y = 0, .w = 2000, .h = 1000 }, .elevated = false, .minimized = false, .cloaked = false },
+        .{ .handle = 0x1a2b, .title = "Nuancier", .exe = "python3", .pid = 4242, .rect = .{ .x = 100, .y = 80, .w = 1200, .h = 800 }, .elevated = false, .minimized = false, .cloaked = false },
+    };
+    h.backend.windows = &desk;
+    h.backend.suspended_windows = &.{0x1a2b};
+    const shot = try h.call("screenshot", "{\"window\":\"0x1a2b\"}");
+    try testing.expect(!isError(shot));
+    try testing.expectEqualStrings(window_text ++ "\n" ++ a11y.frozen_suspended, text(shot));
+    const z = try h.call("zoom", "{\"region\":[0,0,100,100]}");
+    try testing.expect(std.mem.endsWith(u8, text(z), "\n" ++ a11y.frozen_suspended));
+    // Drawing again: the image is current.
+    h.backend.suspended_windows = &.{};
+    try testing.expectEqualStrings(window_text, text(try h.call("screenshot", "{}")));
+}

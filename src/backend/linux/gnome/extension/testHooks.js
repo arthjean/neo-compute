@@ -11,6 +11,7 @@ import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {inTestSession} from './benchGuard.js';
@@ -46,12 +47,184 @@ export class TestHooks {
         this._captured = 0;
         this._counts = null;
         this._damage = null;
+        // The witness of the background selftest (US-100).
+        this._clipboard = 0;
+        this._selection = global.display.get_selection();
+        this._ownerChanged = this._selection.connect('owner-changed', (_s, type) => {
+            if (type === Meta.SelectionType.SELECTION_CLIPBOARD)
+                this._clipboard++;
+        });
+        this._last = null;
+        this._user = null;
+        this._foreign = 0;
+        this._foreignName = '';
     }
 
     disable() {
+        this._stopTrace();
         this._stopCounting();
         this._stopDamage();
+        this._selection.disconnect(this._ownerChanged);
         this._impl.unexport();
+    }
+
+    // ------------------------------------------------------------ token probe
+
+    // The Clutter event being processed, as the trace names it.
+    _currentEvent() {
+        let e = null;
+        try {
+            e = Clutter.get_current_event();
+        } catch {}
+        if (!e)
+            return null;
+        const d = e.get_source_device();
+        return {
+            type: e.type(),
+            device: d?.get_device_name() ?? '',
+            node: d?.get_device_node() ?? '',
+        };
+    }
+
+    // Each startup sequence Mutter adds or removes (an activation token)
+    // and each change of the focused window, with the event being
+    // processed: the trace of the token probe.
+    TraceTokensAsync([on], invocation) {
+        this._simulated(invocation, () => {
+            this._stopTrace();
+            if (on) {
+                this._trace = [];
+                const t0 = GLib.get_monotonic_time();
+                const at = () => Math.round((GLib.get_monotonic_time() - t0) / 1000);
+                // Mutter's startup notification, as the Shell relays it.
+                const tracker = Shell.WindowTracker.get_default();
+                this._traceSn = tracker;
+                this._traceSeq = tracker.connect('startup-sequence-changed', (_t, seq) => this._trace.push({
+                    t: at(), ev: 'sequence', id: seq.get_id(), app: seq.get_application_id() ?? '',
+                    wmclass: seq.get_wmclass() ?? '', timestamp: seq.get_timestamp(),
+                    completed: seq.get_completed(), live: tracker.get_startup_sequences().includes(seq),
+                    event: this._currentEvent(),
+                }));
+                this._traceFocus = global.display.connect('notify::focus-window', () => {
+                    const w = global.display.focus_window;
+                    this._trace.push({
+                        t: at(), ev: 'focus', id: w ? w.get_id() : 0, title: w?.get_title() ?? '',
+                        pid: w ? w.get_pid() : 0, startup: w?.get_startup_id() ?? null,
+                        event: this._currentEvent(),
+                    });
+                });
+            }
+            return new GLib.Variant('()', []);
+        });
+    }
+
+    _stopTrace() {
+        if (this._traceSeq)
+            this._traceSn.disconnect(this._traceSeq);
+        if (this._traceFocus)
+            global.display.disconnect(this._traceFocus);
+        this._traceSeq = 0;
+        this._traceFocus = 0;
+    }
+
+    // The trace so far as JSON, then cleared.
+    TokenTraceAsync(_params, invocation) {
+        this._simulated(invocation, () => {
+            const text = JSON.stringify(this._trace ?? []);
+            this._trace = [];
+            return new GLib.Variant('(s)', [text]);
+        });
+    }
+
+    // The notification titled `title`: its banner's rectangle when shown
+    // (stage pixels, 0 0 0 0 otherwise), and, with `activate`, activated
+    // as the Shell's own click on it does, outside any input event.
+    NotificationAsync([title, activate], invocation) {
+        this._simulated(invocation, () => {
+            let found = null;
+            for (const source of Main.messageTray.getSources()) {
+                for (const n of source.notifications) {
+                    if (n.title === title)
+                        found = n;
+                }
+            }
+            const bin = Main.messageTray._bannerBin;
+            let box = [0, 0, 0, 0];
+            if (found && bin && bin.visible && Main.messageTray._notification === found) {
+                const [x, y] = bin.get_transformed_position();
+                const [w, h] = bin.get_transformed_size();
+                box = [Math.round(x), Math.round(y), Math.round(w), Math.round(h)];
+            }
+            if (found && activate)
+                found.activate();
+            return new GLib.Variant('(b(iiii))', [found !== null, box]);
+        });
+    }
+
+    // Each switch of Mutter's last input device (extension.js _classify).
+    // A virtual device other than the user's is input someone injected.
+    lastDevice(device) {
+        this._last = device;
+        if (this._user && device !== this._user && (device.get_device_node() ?? '') === '') {
+            this._foreign++;
+            this._foreignName = device.get_device_name() ?? '?';
+        }
+    }
+
+    WitnessMarkAsync(_params, invocation) {
+        this._simulated(invocation, () => {
+            this._user = this._last;
+            this._foreign = 0;
+            this._foreignName = '';
+            return new GLib.Variant('(s)', [this._user?.get_device_name() ?? '']);
+        });
+    }
+
+    WitnessAsync(_params, invocation) {
+        this._extension.serveTrusted(invocation, () => {
+            const w = global.display.focus_window;
+            const [x, y] = global.get_pointer();
+            return new GLib.Variant('(tiiuus)', [w ? w.get_id() : 0, x, y, this._clipboard, this._foreign, this._foreignName]);
+        });
+    }
+
+    // A gesture of the user that gives the focus to window `id`: a click
+    // or Alt+Tab (a gesture that can change the focused window), or key,
+    // ordinary typing, after which the window takes the focus on its own.
+    SimulateGestureAsync([kind, id], invocation) {
+        this._simulated(invocation, async () => {
+            if (!['click', 'alt', 'super', 'key'].includes(kind))
+                throw new Error(`unknown kind ${kind}`);
+            const w = this._extension._find(id);
+            if (!w)
+                throw new Error('no such window');
+            this._extension.simulateGesture(kind);
+            Main.activateWindow(w, global.display.get_current_time_roundtrip());
+            // Whether it took the focus: the guard may already have given
+            // it back for a gesture that does not count.
+            return new GLib.Variant('(b)', [await this._extension._focused(w)]);
+        });
+    }
+
+    // For `ms`, the virtual device named `name` counts as physical: a
+    // RemoteDesktop session of the selftest plays the user's mouse, whose
+    // click on a notification must make a token of the user (US-101).
+    SimulatePhysicalDeviceAsync([name, ms], invocation) {
+        this._simulated(invocation, () => {
+            this._extension.simulatePhysicalDevice(name, ms);
+            return new GLib.Variant('()', []);
+        });
+    }
+
+    SimulateRearmHeldAsync([ms], invocation) {
+        this._simulated(invocation, () => {
+            this._extension.simulateRearmFor(ms);
+            return new GLib.Variant('()', []);
+        });
+    }
+
+    RearmRepeatsAsync(_params, invocation) {
+        this._extension.serveTrusted(invocation, () => new GLib.Variant('(u)', [this._extension.rearmRepeats()]));
     }
 
     _stopCounting() {

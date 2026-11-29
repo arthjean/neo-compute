@@ -65,10 +65,10 @@
     {
       "id": "EP-026",
       "title": "GNOME : mode arrière-plan",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 5,
-      "stories_done": 0
+      "stories_done": 5
     },
     {
       "id": "EP-027",
@@ -637,7 +637,7 @@
       "id": "US-100",
       "title": "Leurre, témoin et selftest d'arrière-plan Linux",
       "epic": "EP-026",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
@@ -646,69 +646,69 @@
         "US-094",
         "US-098"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-101",
       "title": "Garde du premier plan, lancement et restauration sans focus",
       "epic": "EP-026",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
         "US-099",
         "US-100"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-102",
       "title": "Cible de session, recouvrement et stabilisation sur événements",
       "epic": "EP-026",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
         "US-088",
         "US-100"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-103",
       "title": "Capture d'une fenêtre recouverte en arrière-plan",
       "epic": "EP-026",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "S",
       "blocked_by": [
         "US-096",
         "US-102"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-104",
       "title": "Pause par raccourci et libellé seul en arrière-plan",
       "epic": "EP-026",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "S",
       "blocked_by": [
         "US-094",
         "US-100"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-105",

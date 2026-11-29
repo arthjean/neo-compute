@@ -550,6 +550,13 @@ pub const ScreenCast = struct {
         return user;
     }
 
+    /// Whether a stream records window `id`: its client then draws again,
+    /// suspended or not (US-103, measured).
+    pub fn recording(sc: *const ScreenCast, id: u64) bool {
+        for (sc.windows) |w| if (w) |s| if (s.target == .window and s.target.window == id) return true;
+        return false;
+    }
+
     /// The size of window `id`'s stream, for the selftest.
     pub fn windowSize(sc: *ScreenCast, id: u64) ?[2]u32 {
         for (sc.windows) |w| if (w) |s| if (s.target.window == id) return .{ s.width, s.height };

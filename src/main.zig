@@ -39,6 +39,7 @@ const usage =
     \\       neo-compute setup [--uninstall]
     \\       neo-compute input-probe [--real-session] [--uinput] [--panel] [SECONDS]
     \\       neo-compute clipboard-probe [SECONDS]
+    \\       neo-compute token-probe
     \\       neo-compute bg-probe [dump] [autofocus=on|off] [only=PRIMITIVE]
     \\                            [window|show|launch|notepad|calculator|settings|explorer|chrome|vscode]...
     \\       neo-compute events-probe [window|notepad|calculator|settings|explorer|chrome|vscode|churn]...
@@ -158,6 +159,13 @@ pub fn main(init: std.process.Init) !u8 {
         var stderr = std.Io.File.stderr().writerStreaming(init.io, &err_buf);
         defer stderr.interface.flush() catch {};
         return Backend.captureProbe(init.gpa, init.io, init.environ_map, &stderr.interface, args[2..]);
+    }
+    // US-101: the origin of each focus change under GNOME, on stderr.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "token-probe") and @hasDecl(Backend, "tokenProbe")) {
+        var err_buf: [4096]u8 = undefined;
+        var stderr = std.Io.File.stderr().writerStreaming(init.io, &err_buf);
+        defer stderr.interface.flush() catch {};
+        return Backend.tokenProbe(init.gpa, init.io, init.environ_map, &stderr.interface, args[2..]);
     }
     // Started by selftest only: a still window of another process (US-032 wait CPU).
     if (args.len > 1 and std.mem.eql(u8, args[1], "selftest-still") and @hasDecl(Backend, "stillWindow")) return Backend.stillWindow(args[2..]);

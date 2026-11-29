@@ -1,7 +1,7 @@
 //! One headless test session (US-074, US-075): a private runtime folder
 //! `/run/user/<uid>/nc-<id>`, a private `HOME` and XDG folders inside it, a
-//! private session bus that activates only dconf, the permission store and
-//! the portals, a fake system bus with its stand-in services, PipeWire and
+//! private session bus that activates only dconf, the permission store,
+//! the portals and GNOME Shell's notification service, a fake system bus with its stand-in services, PipeWire and
 //! WirePlumber without hardware, the AT-SPI bus, and the compositor of the
 //! family. Every process starts from an empty environment (`env -i`) plus
 //! the variables set here, and descends from the launcher, a child
@@ -479,7 +479,9 @@ pub const Session = struct {
         var services: std.ArrayList([]const u8) = .empty;
         try services.appendSlice(s.a, &.{ "ca.desrt.dconf", "org.freedesktop.impl.portal.PermissionStore", "org.freedesktop.portal.Desktop" });
         switch (s.family) {
-            .gnome => try services.appendSlice(s.a, &.{ "org.freedesktop.impl.portal.desktop.gnome", "org.freedesktop.impl.portal.desktop.gtk" }),
+            // The Shell starts its notification service at its start: it
+            // owns org.freedesktop.Notifications (US-101's notifier).
+            .gnome => try services.appendSlice(s.a, &.{ "org.freedesktop.impl.portal.desktop.gnome", "org.freedesktop.impl.portal.desktop.gtk", "org.gnome.Shell.Notifications" }),
             .kde => try services.append(s.a, "org.freedesktop.impl.portal.desktop.kde"),
             .sway, .labwc => try services.appendSlice(s.a, &.{ "org.freedesktop.impl.portal.desktop.wlr", "org.freedesktop.impl.portal.desktop.gtk" }),
         }

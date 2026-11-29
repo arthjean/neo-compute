@@ -158,6 +158,9 @@ pub const Layer = struct {
     /// A Chromium or Electron window (class `Chrome_WidgetWin_*`): it works
     /// out its own occlusion and stops rendering a page nobody can see.
     chromium: bool = false,
+    /// The compositor suspended its client, hidden for a while: it draws
+    /// nothing until it shows again (GNOME's `suspended` state, US-103).
+    suspended: bool = false,
 };
 
 /// Whether nothing of `target` shows: each part of it on a display lies

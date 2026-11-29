@@ -308,6 +308,8 @@ pub const Fake = struct {
     /// Windows of class `Chrome_WidgetWin_*`, and those Chromium's
     /// occlusion tracker ignores (popups, tool windows) (US-059).
     chromium_windows: []const u64 = &.{},
+    /// Windows whose client the compositor suspended (GNOME, US-103).
+    suspended_windows: []const u64 = &.{},
     popup_windows: []const u64 = &.{},
     layer_reads: u32 = 0,
     /// IVirtualDesktopManager answers (false: Explorer restarted, US-026).
@@ -756,6 +758,7 @@ pub const Fake = struct {
                 .minimized = win.minimized,
                 .counted = std.mem.indexOfScalar(u64, self.popup_windows, win.handle) == null,
                 .chromium = std.mem.indexOfScalar(u64, self.chromium_windows, win.handle) != null,
+                .suspended = std.mem.indexOfScalar(u64, self.suspended_windows, win.handle) != null,
             }) catch return &.{};
         }
         return out.items;

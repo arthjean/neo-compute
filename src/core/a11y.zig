@@ -70,10 +70,19 @@ pub const frozen_minimized = "Fenêtre minimisée : Chromium suspend son rendu, 
 /// capture only once the window was back in view; VS Code's showed at once.
 pub const frozen_image = "Fenêtre recouverte : Chromium suspend son rendu, l'image peut être figée. Déplace-la avec window_set pour qu'une bande d'au moins 16 px reste visible (window_list donne les rectangles des fenêtres au-dessus), ou sur un autre écran.";
 
+/// US-103 (decision 0014): GNOME suspends a window hidden for about 3.8 s,
+/// and its client draws nothing more until it shows again. Its first image
+/// is the last frame it drew; the capture's stream makes it draw again.
+pub const frozen_suspended = "Fenêtre recouverte : le compositeur a suspendu son application, l'image peut être figée. Rappelle screenshot dans un instant : la capture la fait redessiner.";
+
 /// What the image of `window` says after its first line when it may show
-/// an old frame (US-061): the window is one whose tree may be frozen.
+/// an old frame (US-061): the window is one whose tree may be frozen, or
+/// one whose client the compositor suspended (US-103).
 pub fn imageNote(ctx: anytype, window: u64) []const u8 {
-    return if (occlusion(ctx, window).frozen != null) "\n" ++ frozen_image else "";
+    const layers = ctx.backend.windowLayers(ctx.arena);
+    if (occlusionIn(ctx, layers, window).frozen != null) return "\n" ++ frozen_image;
+    const at = layerIndex(layers, window) orelse return "";
+    return if (layers[at].suspended) "\n" ++ frozen_suspended else "";
 }
 
 /// Electron applications measured to keep rendering while covered: they

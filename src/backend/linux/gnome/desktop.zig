@@ -330,7 +330,7 @@ pub fn shown(w: shell.Window) bool {
 }
 
 fn testWindow(id: u64) shell.Window {
-    return .{ .id = id, .title = "t", .wm_class = "", .app_id = "", .pid = 1, .frame = .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .buffer = .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .monitor = 0, .stack = 0, .minimized = false, .focused = false, .workspace = 0, .on_active_workspace = true, .maximized = false, .transient_for = 0, .a11y_name = "", .a11y_path = "", .kind = 0, .skip_taskbar = false };
+    return .{ .id = id, .title = "t", .wm_class = "", .app_id = "", .pid = 1, .frame = .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .buffer = .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .monitor = 0, .stack = 0, .minimized = false, .focused = false, .workspace = 0, .on_active_workspace = true, .maximized = false, .transient_for = 0, .a11y_name = "", .a11y_path = "", .kind = 0, .skip_taskbar = false, .suspend_state = 1 };
 }
 
 test "a window of another workspace is of another desktop, a sticky one is not" {

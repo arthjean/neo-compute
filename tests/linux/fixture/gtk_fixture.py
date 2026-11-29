@@ -6,11 +6,12 @@ JSON line each, to the file NC_FIXTURE_LOG names, so a selftest proves the
 real effect of an action rather than the call that asked for it.
 
   gtk_fixture.py [--fullscreen] [--app-id ID] [--steal-focus-after N]
-  gtk_fixture.py --role decoy [--fullscreen] [--app-id ID]
+  gtk_fixture.py --role decoy [--fullscreen] [--animate] [--app-id ID]
   gtk_fixture.py --role canvas [--fullscreen] [--app-id ID]
-  gtk_fixture.py --role swatch [--size WxH] [--app-id ID]
+  gtk_fixture.py --role swatch [--size WxH] [--min-size WxH] [--app-id ID]
   gtk_fixture.py --role clip [--app-id ID]
   gtk_fixture.py --role marks [--size WxH] [--app-id ID]
+  gtk_fixture.py --role notify [--app-id ID]
 
 The marks role paints solid color rectangles of odd sizes on white, each a
 named control of the layout ("mark:<n>"), so a selftest finds each one in a
@@ -26,9 +27,30 @@ The swatch role paints its whole window one color, red first (probe A25,
 US-095). SIGUSR2 moves to the next color (green, blue, then red again) and
 SIGUSR1 starts or stops an animation that repaints it at every frame; each
 paint logs "drawn" with the color's index, so a probe knows what the
-client last drew. --size sets the window's default size. Its buttons
+client last drew. --size sets the window's default size, --min-size the
+size its painted area asks for: Mutter keeps a window that large even past
+the display's edges (US-103's 2560x1440 window). Its buttons
 "Animer" and "Arrêter" start and stop that animation, and "Rien" only
 logs its click: an action whose effect AT-SPI never reports (US-096).
+
+The decoy role holds the user's place in the background selftest (US-100):
+it logs every key it receives. With --animate it repaints a strip at
+every frame, a window above the target that never stops changing.
+
+The main role's buttons "Ouvrir une fenêtre" and "Ouvrir plus tard" open a
+second window, "Fenêtre ouverte neo-compute", at once or 600 ms after the
+click, and log "opened": a window of the target that takes the focus on
+its own (US-101). SIGUSR2 closes those windows. "Inactif" is never
+enabled: an action on it waits until its precondition times out.
+
+The notify role (US-101, the token probe) is the target that a user
+brings to the front through the Shell: its button "Notifier" sends a
+critical notification through org.freedesktop.Notifications, as libnotify
+does, with a default action; when the Shell signals ActivationToken then
+ActionInvoked, the window is focused with that token
+(gtk_window_set_startup_id). "Se présenter" calls gtk_window_present, for
+which GTK asks Mutter for a token of its own. "Inactif" is never enabled.
+Each step is logged.
 
 The canvas role is one drawing area filling the window, which logs its
 pointer motions, clicks and releases in its own coordinates (EP-024).
@@ -123,6 +145,9 @@ class Fixture:
         elif args.role == "marks":
             self.window.set_title("Repères neo-compute")
             self.build_marks()
+        elif args.role == "notify":
+            self.window.set_title("Notifieur neo-compute")
+            self.build_notify()
         elif args.role == "clip":
             self.window.set_title("Presse-papiers neo-compute")
             self.copies = 0
@@ -163,7 +188,72 @@ class Fixture:
         label = self.named(Gtk.Label(label="Leurre : chaque touche reçue est journalisée"), "decoy")
         label.set_hexpand(True)
         label.set_vexpand(True)
-        self.window.set_child(label)
+        if not self.args.animate:
+            self.window.set_child(label)
+            return
+        self.frames = 0
+        strip = self.named(Gtk.DrawingArea(content_height=40), "animation")
+        strip.set_hexpand(True)
+        strip.set_draw_func(lambda _a, cr, w, _h: (cr.set_source_rgb(0.2, 0.2, 0.2), cr.paint(), cr.set_source_rgb(0.9, 0.6, 0.1), cr.rectangle((self.frames * 7) % max(w, 1), 0, 60, 40), cr.fill()))
+
+        def step(widget, _clock):
+            self.frames += 1
+            widget.queue_draw()
+            return True
+
+        strip.add_tick_callback(step)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(strip)
+        box.append(label)
+        self.window.set_child(box)
+
+    NOTIFY_TITLE = "Notification neo-compute"
+
+    def build_notify(self):
+        self.token = ""
+        self.notification = 0
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.bus.signal_subscribe(
+            "org.freedesktop.Notifications", "org.freedesktop.Notifications", None,
+            "/org/freedesktop/Notifications", None, Gio.DBusSignalFlags.NONE, self.on_notification)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        send = self.named(Gtk.Button(label="Notifier"), "notify")
+        send.connect("clicked", lambda *_: self.notify())
+        present = self.named(Gtk.Button(label="Se présenter"), "present")
+        present.connect("clicked", lambda *_: self.present_self())
+        # Never enabled: ui_act waits for it, an action that runs while the
+        # user clicks the notification.
+        idle = self.named(Gtk.Button(label="Inactif"), "disabled")
+        idle.set_sensitive(False)
+        box.append(send)
+        box.append(present)
+        box.append(idle)
+        self.window.set_child(box)
+
+    def notify(self):
+        hints = {"urgency": GLib.Variant("y", 2)}
+        reply = self.bus.call_sync(
+            "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications", "Notify",
+            GLib.Variant("(susssasa{sv}i)", ("neo-compute", 0, "", Fixture.NOTIFY_TITLE, "Ouvre le notifieur", ["default", "Ouvrir"], hints, -1)),
+            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, -1, None)
+        self.notification = reply.unpack()[0]
+        self.log.write("notified", id=self.notification)
+
+    def on_notification(self, _bus, _sender, _path, _iface, signal, params):
+        values = params.unpack()
+        if values[0] != self.notification:
+            return
+        if signal == "ActivationToken":
+            self.token = values[1]
+            self.log.write("activation-token", token=self.token)
+        elif signal == "ActionInvoked":
+            self.log.write("action-invoked", action=values[1], token=self.token)
+            self.window.set_startup_id(self.token)
+
+    def present_self(self):
+        self.window.present()
+        self.log.write("presented")
 
     def build_canvas(self):
         canvas = self.named(Gtk.DrawingArea(), "canvas")
@@ -221,6 +311,8 @@ class Fixture:
         area = self.named(Gtk.DrawingArea(), "swatch")
         area.set_hexpand(True)
         area.set_vexpand(True)
+        if self.args.min_size:
+            area.set_size_request(*self.args.min_size)
 
         def draw(_a, cr, _w, _h):
             r, g, b = Fixture.SWATCHES[self.swatch]
@@ -393,6 +485,20 @@ class Fixture:
         adder = self.named(Gtk.Button(label="Ajouter"), "add")
         adder.connect("clicked", lambda *_: GLib.timeout_add(600, self.appear, late))
         late.append(adder)
+        # In the same row, so the fixture's minimum size stays under the
+        # rectangles windows-manage asks for.
+        self.opened = []
+        now = self.named(Gtk.Button(label="Ouvrir une fenêtre"), "open-window")
+        now.connect("clicked", lambda *_: self.open_window(0))
+        later = self.named(Gtk.Button(label="Ouvrir plus tard"), "open-later")
+        later.connect("clicked", lambda *_: self.open_window(600))
+        # Never enabled: ui_act waits for it (US-054), an action that runs
+        # for Session.enable_wait_ms.
+        idle = self.named(Gtk.Button(label="Inactif"), "disabled")
+        idle.set_sensitive(False)
+        late.append(now)
+        late.append(later)
+        late.append(idle)
         add("Apparition", late)
 
         canvas = self.named(Gtk.DrawingArea(content_width=400, content_height=120), "canvas")
@@ -401,6 +507,29 @@ class Fixture:
         pointer.connect("motion", lambda _c, x, y: self.log.write("pointer", control="canvas", x=x, y=y))
         canvas.add_controller(pointer)
         add("Canevas", canvas)
+
+
+    def open_window(self, delay_ms):
+        def show():
+            win = Gtk.Window(application=self.window.get_application(), title="Fenêtre ouverte neo-compute")
+            win.set_default_size(360, 200)
+            win.set_child(Gtk.Label(label="Fenêtre ouverte"))
+            win.present()
+            self.opened.append(win)
+            self.log.write("opened", delay_ms=delay_ms)
+            return False
+
+        if delay_ms:
+            GLib.timeout_add(delay_ms, show)
+        else:
+            show()
+
+    def close_opened(self):
+        for win in self.opened:
+            win.destroy()
+        self.opened = []
+        self.log.write("closed-opened")
+        return True
 
     def appear(self, box):
         box.append(Gtk.Button(label="Apparu"))
@@ -500,6 +629,8 @@ class Args:
         self.app_id = "org.neocompute.Fixture"
         self.steal_after = 0
         self.size = None
+        self.min_size = None
+        self.animate = False
         i = 0
         while i < len(argv):
             a = argv[i]
@@ -516,13 +647,19 @@ class Args:
                 w, _, h = argv[i + 1].partition("x")
                 self.size = (int(w), int(h))
                 i += 1
+            elif a == "--min-size" and i + 1 < len(argv):
+                w, _, h = argv[i + 1].partition("x")
+                self.min_size = (int(w), int(h))
+                i += 1
             elif a == "--fullscreen":
                 self.fullscreen = True
+            elif a == "--animate":
+                self.animate = True
             else:
                 raise SystemExit(f"argument inconnu : {a}\n" + __doc__)
             i += 1
-        if self.role not in ("main", "decoy", "canvas", "swatch", "clip", "marks"):
-            raise SystemExit("--role attend main, decoy, canvas, swatch, clip ou marks")
+        if self.role not in ("main", "decoy", "canvas", "swatch", "clip", "marks", "notify"):
+            raise SystemExit("--role attend main, decoy, canvas, swatch, clip, marks ou notify")
         if self.role == "decoy" and self.app_id == "org.neocompute.Fixture":
             self.app_id = "org.neocompute.Decoy"
         if self.role == "canvas" and self.app_id == "org.neocompute.Fixture":
@@ -533,6 +670,8 @@ class Args:
             self.app_id = "org.neocompute.Marks"
         if self.role == "clip" and self.app_id == "org.neocompute.Fixture":
             self.app_id = "org.neocompute.Clip"
+        if self.role == "notify" and self.app_id == "org.neocompute.Fixture":
+            self.app_id = "org.neocompute.Notifier"
 
 
 def on_signal(number, callback):
@@ -577,6 +716,8 @@ def main():
         on_signal(28, lambda: all(f.copy(False, True) for f in keep))
     else:
         on_signal(10, lambda: close_popovers(keep))
+        if args.role == "main":
+            on_signal(12, lambda: all(f.close_opened() for f in keep))
     return app.run([sys.argv[0]])
 
 

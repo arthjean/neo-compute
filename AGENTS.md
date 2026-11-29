@@ -51,6 +51,7 @@ Every change keeps these product invariants (PRD FR-07 to FR-18):
 | `zig build cross` | The server of the other OS compiles: from Linux `neo-compute.exe`, `probe.exe` and `probe_c.exe` for x86_64-windows-gnu; from Windows the Linux server for x86_64 and aarch64 at glibc 2.28. Installed under `zig-out/cross/` |
 | `zig build session -- <famille> exec -- <commande>` | Linux: runs a command in a headless session isolated from the real one (`gnome`, `kde`, `sway`, `labwc`; `zig build session -- gnome <arguments de neo-compute>` runs the server there), then stops it. `zig-out/bin/linux-session` gives the exact code (`zig build` turns any failure into 1): the command's own, 2 when the session cannot start, 3 when the witness found a difference in the real session, 77 when a binary of the family is missing. `linux-session start <famille>` prints an id and keeps the session, `exec <id> -- <commande>` runs in it on the caller's standard streams, `stop <id>` ends it; `cycles <famille> <n>` runs n sessions in a row |
 | `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2; and the input controls of EP-024 (`mouse`, `mouse-bounds`, `cursor`, `a29`, `mouse-buttons`, `drag`, `hover`, `scroll`, `session-closed`, `keyboard`, `type`, `type-unicode`, `type-toolkits`, `release-*`, `kill-*`, `indicator`, `input-private`, `extension-lost`, then `locked` last), which open a full-screen canvas and the fixture, the Qt fixture (`qt_fixture.py`, PySide6), KWrite on a file in the session's runtime folder and Chrome, open the overview once, start servers of this binary, switch the layout to `fr` and back, disable and enable the extension, and leave the session locked; an absent Qt, KWrite or Chrome is skipped and named. EP-025's ScreenCast and clipboard controls (`screencast-reduced` and `screencast-missing` before the extension, then `screencast`, `screencast-window`, `screencast-password`, US-096's `capture-oracle`, `capture-window`, `capture-scale`, `capture-damage`, `ui-marks`, `password-mask-image`, `capture-minimized`, `capture-scan-refused`, `capture-indicator`, `capture-label`, then `clipboard`, `screencast-stopped` before `locked`) open the swatch, marks, decoy, GTK and clip fixtures, set the display scale to 1, 2 and 1.5, light GNOME's screen sharing indicator, show the control label, stop every sharing as its click does, and overwrite the test session's clipboard. Their timings are Debug: the `marks` and `screenshot` budgets hold for a ReleaseFast server in a test session (`zig build -Doptimize=ReleaseFast --prefix <dir>`, then that binary's `setup` and a new Shell, as decision 0014 records) |
+| `zig build session -- gnome selftest --background` | Linux, EP-026: the background mode against the covered GTK fixture under a full-screen animated decoy of another process, which a RemoteDesktop session of the selftest presses F15 in every 250 ms, while a witness reads the focus, the pointer, the clipboard owner changes and injected input through the extension every 50 ms (`bg-setup`, `bg-must-catch`, `bg-loop`: 1,000 actions, 0 violation); the target, `{occluded}` and settling (`bg-target`, `bg-occluded`, `bg-settle`, `bg-target-closed`); the foreground guard (`bg-guard-restore`, `bg-guard-user`, `bg-guard-late`, `bg-guard-token`, which clicks a critical notification of the notifier fixture through a RemoteDesktop pointer, `bg-restore`, `bg-launch`, which writes a desktop entry in the session's `XDG_DATA_HOME`); the covered capture (`bg-capture` of a 2560x1440 swatch, `bg-capture-frozen`, `bg-capture-password`); the shortcut and the label (`bg-indicator`, `bg-kill-*`). Its `bg-capture` budget holds for a ReleaseFast server run through `zig build session -- gnome exec -- <dir>/bin/neo-compute selftest --background` |
 | `zig build bench -- --check bench/baseline-linux.json` | Linux: `transport` and `diff` against their Linux references. A baseline of another OS (`os` key; none means Windows) is refused before any scenario runs, and a scenario of the baseline that does not run fails the gate |
 | `zig build bench -- --check bench/baseline.json` | ReleaseFast p95 and p50 within 110 % of the baseline and under the absolute budgets in `src/core/bench.zig`. A p95 above 110 % still passes under the limit of its own noise (`fence`: Q3 + 1.5 IQR of the p95 of the five baseline passes, `passes_p95_us`), printed when it applies. The taskbar scenarios (`snapshot`, `ui_tree`) are provider-relative: a UIA stage above its reference passes within 110 % of `probe_c ... full` run around the series (decision 0010). `bg-act` and `bg-settle` run the background mode behind the decoy; `bg-settle` is budgeted on its `settle` stage, which every other scenario only reports; `bg-capture` is `screenshot` of a 2560x1440 test window entirely under a decoy larger than the display (US-061, < 60 ms p95) |
 | `zig build run -- selftest` | Capture, mouse, keyboard, UIA and DPI against a window the test creates. `-- selftest --capture gdi` runs it with every capture through the GDI fallback (US-032) and skips the DXGI-only checks |
@@ -127,7 +128,9 @@ cursor by 6 px once. Run them one at a time.
   launcher, and only Arthur runs one on his own session, with
   `--real-session`. A session starts from `env -i`, with its `HOME` and XDG
   folders under `/run/user/<uid>/nc-<id>`, a session bus that activates only
-  dconf, the permission store and the portals, a fake system bus (fake GDM
+  dconf, the permission store, the portals and, for `gnome`, the Shell's
+  notification service (`org.gnome.Shell.Notifications`, which owns
+  `org.freedesktop.Notifications`), a fake system bus (fake GDM
   for `gnome`, fake logind for `sway` and `labwc`, whose `SetLockedHint` a
   selftest calls), PipeWire and WirePlumber without hardware, the AT-SPI
   bus, and `NC_SESSION=<famille>` with `NC_SESSION_ID=<id>`. The `gnome`
@@ -312,6 +315,32 @@ cursor by 6 px once. Run them one at a time.
   (`gnome/clipboard.zig`); Mutter refuses to read a session's own
   selection, and its `SelectionOwnerChanged` sends `mime-types` as `(as)`,
   a tuple.
+- GNOME background mode (EP-026, `gnome/foreground.zig`). The extension
+  writes each `notify::focus-window` change to the kill switch's private
+  channel (record type 3), with the window's pid and whether a gesture of
+  the user made it: the Clutter event current at that moment is a click,
+  Alt or Super of a device with a node, or, outside any event, an
+  activation token the Shell made inside a physical click, touch or key
+  (a notification, the dash, the overview) completed at most 100 ms before
+  (0014, amendment on the origin of a focus change). The Shell's tokens
+  reach JavaScript through `Shell.WindowTracker`'s
+  `startup-sequence-changed`, and `get_startup_id()` is null under
+  Wayland, so a change is tied to the sequence completed around it, in
+  the same dispatch: focus records go out in order 20 ms after the first
+  one waiting. `neo-compute token-probe` traces each sequence and focus
+  change with the event current at that moment. The kill switch's thread
+  hands it to `core/guard.zig` and restores through `Activate` while the
+  tool waits. In background mode the kill switch ignores physical input
+  and the shortcut toggles the pause; Mutter repeats a held shortcut, an EI
+  one too, so the extension drops `FLAG_REPEATED` activations. Mutter
+  reports a covered window `suspended` (3) about 3.5 s after it is
+  hidden, and keeps reporting it once a ScreenCast stream makes its client
+  draw again: only an unrecorded one is `Layer.suspended`. Mutter's focus
+  stealing prevention already keeps a window a covered client opens
+  without a token out of the focus: the guard is proven by a simulated
+  focus take (`SimulateGesture`). GTK 4 drops a button activation that
+  comes within 250 ms of the previous one: a loop that counts effects does
+  not use `invoke` on a button.
 - AT-SPI (EP-023, `src/backend/linux/atspi/`). `access.zig` owns a
   connection to the accessibility bus (`org.a11y.Bus.GetAddress`) and
   `events.zig` a second one whose thread counts each application's events
