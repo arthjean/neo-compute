@@ -179,9 +179,17 @@ fn flatpakInfo(arena: std.mem.Allocator, pid: u32) ?[]const u8 {
 /// Flatpak id when it has them and they differ. Empty when the process is
 /// gone.
 pub fn names(arena: std.mem.Allocator, io: std.Io, pid: u32) []const []const u8 {
+    return namesOf(arena, io, pid, true);
+}
+
+/// `names` without the application id of the cgroup when `cgroup` is
+/// false: a process the launcher started without a scope of its own sits
+/// in the launcher's cgroup, whose id names the terminal that started the
+/// server (US-099).
+pub fn namesOf(arena: std.mem.Allocator, io: std.Io, pid: u32, cgroup: bool) []const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     if (exeName(arena, io, pid)) |exe| out.append(arena, exe) catch return out.items;
-    const app = if (readProc(arena, io, pid, "cgroup")) |c| appIdFromCgroup(arena, c) else null;
+    const app = if (!cgroup) null else if (readProc(arena, io, pid, "cgroup")) |c| appIdFromCgroup(arena, c) else null;
     const flatpak = if (flatpakInfo(arena, pid)) |i| flatpakIdFromInfo(i) else null;
     for ([_]?[]const u8{ app, flatpak }) |maybe| if (maybe) |n| {
         for (out.items) |have| {

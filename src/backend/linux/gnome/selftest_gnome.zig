@@ -65,7 +65,7 @@ pub fn call(server: *Server, a: Allocator, tool: []const u8, args: []const u8) A
 }
 
 /// Asks the launcher for a new GNOME Shell and waits for it.
-fn restartShell(a: Allocator, io: std.Io, map: *const Environ.Map) ?[]const u8 {
+pub fn restartShell(a: Allocator, io: std.Io, map: *const Environ.Map) ?[]const u8 {
     const rt = map.get("XDG_RUNTIME_DIR") orelse return "no XDG_RUNTIME_DIR";
     const request = std.fmt.allocPrint(a, "{s}/nc/restart-compositor", .{rt}) catch return "oom";
     const done = std.fmt.allocPrint(a, "{s}/nc/restart-compositor.done", .{rt}) catch return "oom";

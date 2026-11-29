@@ -56,9 +56,22 @@ fn captureMode(value: []const u8) bool {
 
 const capture_usage = "neo-compute: --capture needs auto or gdi\n";
 
+/// Whether the command serves MCP or runs the selftest, the two that call
+/// app_launch: no subcommand, `serve`, an option, or `selftest`.
+fn launchesApps(args: []const [:0]const u8) bool {
+    if (args.len < 2) return true;
+    const first: []const u8 = args[1];
+    if (std.mem.eql(u8, first, "--version")) return false;
+    return std.mem.eql(u8, first, "serve") or std.mem.eql(u8, first, "selftest") or std.mem.startsWith(u8, first, "--");
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (@hasDecl(Backend, "initProcess")) Backend.initProcess();
+    // US-099 (P10): the process that runs app_launch's applications, forked
+    // before any thread and before any filter, for the server and its
+    // selftest alone.
+    if (@hasDecl(Backend, "startLauncher") and launchesApps(args)) Backend.startLauncher(init.environ_map);
     if (args.len > 1 and std.mem.eql(u8, args[1], "bench")) return benchCommand(init, args[2..]);
     if (args.len > 1 and std.mem.eql(u8, args[1], "selftest")) {
         // P5 (US-081): under Linux, `--real-session` lets Arthur run it on
@@ -138,7 +151,8 @@ pub fn main(init: std.process.Init) !u8 {
         defer stderr.interface.flush() catch {};
         return Backend.occlusionProbe(init.gpa, init.io, init.environ_map, &stderr.interface, args[2..]);
     }
-    // US-060: whether PrintWindow captures a covered window, on stderr.
+    // US-060: whether PrintWindow captures a covered window, on stderr;
+    // under GNOME, US-095: whether the extension captures within budget.
     if (args.len > 1 and std.mem.eql(u8, args[1], "capture-probe") and @hasDecl(Backend, "captureProbe")) {
         var err_buf: [4096]u8 = undefined;
         var stderr = std.Io.File.stderr().writerStreaming(init.io, &err_buf);

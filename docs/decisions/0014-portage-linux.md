@@ -1,6 +1,6 @@
 # 0014 : choix structurants du portage Linux
 
-- Statut : décidé, avant le PRD du portage ; amendé le 2026-11-20 (P1 à P12) et le 2026-11-22 (D9, renvoi d'un critère de US-094)
+- Statut : décidé, avant le PRD du portage ; amendé le 2026-11-20 (P1 à P12), le 2026-11-22 (D9, renvoi d'un critère de US-094) et le 2026-11-29 (D10, D11 : capture GNOME par ScreenCast, US-096 réécrite)
 - Date : 2026-11-20
 - Source : audit `docs/research/2026-11-20-audit-portage-linux.md`, section 14. Arthur a validé les treize recommandations et ajouté une exigence (D14).
 
@@ -201,6 +201,25 @@ Ce que l'audit a mesuré et ce que l'implémentation doit respecter :
 ### US-094 : le libellé absent des captures
 
 - Le critère « le libellé est absent de toute image rendue par `screenshot` et `zoom` » ne peut se prouver sans la capture, qu'apporte US-096. Il y passe tel quel, avec le contrôle `capture-no-label`, et US-096 dépend de US-094. Le contrôle `capture-no-indicator` d'EP-025 porte sur l'indicateur de partage d'écran de GNOME, non sur ce libellé : il ne le prouvait pas.
+
+## Amendement du 2026-11-29
+
+- Source : A25 infirmée (« Mesures d'EP-025 »), puis la mesure de US-097. Arthur a validé le 2026-11-29 la recommandation de réécrire US-096 en « capture GNOME complète par ScreenCast » plutôt que de l'annuler (« Ok vas-y »).
+
+### D10 : ScreenCast est la voie de capture
+
+- GJS n'atteint les pixels de l'extension qu'après un encodage PNG (361,5 ms au p95 pour un écran 1920x1080, budget de 30 ms) : l'extension ne capture pas. `screenshot`, `zoom` et `ui_tree marks` passent par ScreenCast et libpipewire dans tous les modes, avec ou sans extension (US-097). Les crochets de test `CaptureScreen` et `CaptureWindow` de l'extension restent l'oracle des selftests : l'image que le Shell rend de sa scène est comparée aux pixels du flux (contrôle `capture-oracle`).
+- Écartées : une bibliothèque native chargée dans le Shell pour lire les pixels sans PNG (du code natif hors du binaire unique, dans le compositeur, dont un plantage emporte la session), et l'option `is-recording` de `RecordMonitor` (le flux échapperait au clic sur l'indicateur, et Arthur perdrait le geste physique de D11).
+
+### D11 : l'indicateur allumé est voulu
+
+- Tant qu'un flux est ouvert, l'indicateur de partage d'écran de GNOME est allumé : Arthur voit que le serveur regarde l'écran (transparence). Le serveur n'ouvre un flux que pour une capture : la stabilisation seule n'en ouvre aucun. Il ferme ses flux en s'arrêtant, et l'indicateur s'éteint. Le contrôle `capture-no-indicator` devient `capture-indicator` : allumé pendant le partage, éteint après.
+- Un changement des écrans (échelle, disposition) ferme les flux d'écran de Mutter. Ce n'est pas un arrêt par l'utilisateur : un `Closed` qui arrive à moins de 3 s d'un `MonitorsChanged`, avant ou après lui, rouvre le flux à la capture suivante sans pause.
+
+### US-094 : le libellé dans les images
+
+- Mesuré (contrôle `capture-label`) : le libellé est dans le flux de l'écran, en action comme en pause. Mutter 51.1 n'exclut aucun acteur du Shell d'un flux d'écran : il copie le plan de balayage, copie la vue, ou repeint la scène en n'en retirant que le curseur (`meta-stream-source-monitor.c`).
+- Décision : le libellé reste dans les images, centré dans la barre du haut, hors de la zone de travail. Il n'y cache le contenu d'aucune fenêtre ; seule une fenêtre plein écran, qui couvre la barre, a sous lui 27 px de hauteur cachés dans l'image. Le masquer pendant chaque capture ferait clignoter l'indicateur à chaque appel et coûterait une image du flux. Le contrôle `capture-no-label` devient `capture-label`.
 
 ## Mesures d'EP-022 (2026-11-20)
 
@@ -409,3 +428,58 @@ Huitième passe `selftest --real-session`, le 2026-11-29 à 13:19, après `neo-c
 - `input-classify` : aucun enregistrement physique pour 18 changements de périphérique injectés, 12 périphériques à nœud dans le seat, un geste simulé refusé.
 - `kill-mouse` : 14 px logiques mettent en pause en 0,27 ms, 5 fois 3 px laissent le glisser aller au bout ; `kill-escape` : pause en 0,29 ms après 26 caractères ; `kill-pause` : le raccourci injecté par EI est ignoré, pressé sur le clavier uinput il réarme en 120,4 ms ; `indicator` `ok`.
 - `release-*` : de 0,82 à 9,89 ms (budget 50 ms) ; `mouse`, `keyboard` et `type` `ok`.
+## Mesures d'EP-025 (2026-11-29)
+
+Mesures dans la session `gnome` du lanceur (gnome-shell 51.1 sans écran, écran virtuel 1920x1080 à l'échelle 1, GJS 1.90.1), binaire Debug, par `zig build session -- gnome exec -- zig-out/bin/neo-compute capture-probe` (US-095, `gnome/capture_probe.zig`).
+
+### A25 : capture par l'extension
+
+- GJS ne donne pas les pixels de Cogl à l'extension. Quand une fonction C remplit un tableau que JavaScript lui passe (`cogl_texture_get_data`, `clutter_stage_paint_to_buffer`), GJS lui donne une copie du `Uint8Array` (`gjs_byte_array_get_bytes` appelle `g_bytes_new`), libérée après l'appel. Mesuré : `get_data` annonce 8 294 400 octets écrits, le tableau reste intact. `Clutter.Stage.read_pixels` rend un tableau sans longueur, que GJS ne convertit pas.
+- La seule voie vers des octets est `Shell.Screenshot.composite_to_stream`, celle de la touche de capture du Shell. Elle lit la texture dans une surface cairo, en fait un GdkPixbuf, encode ce pixbuf en PNG, et ne rend le pixbuf qu'après l'encodage. Ses octets bruts (`read_pixel_bytes`) partent ensuite dans le memfd du serveur.
+- Écran 1920x1080, 20 captures : p50 344,6 ms, p95 361,5 ms côté serveur. Dans le Shell, rendu de la scène 1,0 ms au p95, `composite_to_stream` 356,6 ms (PNG de 1 465 Ko), écriture dans le memfd 1,5 ms. Le budget `screenshot` est de 30 ms au p95.
+- Fenêtre de fixture 800x600 (`paint_to_content` de son acteur, rognée au cadre), 20 captures : p50 9,0 ms, p95 12,2 ms, au-dessus du budget `capture` de 8 ms.
+- Fenêtre entièrement recouverte par le leurre plein écran : sa capture montre ses propres pixels (rouge de la fixture), l'écran au même point montre le leurre.
+- Changement fait pendant la couverture : le client ne le dessine pas, ni à 1 s ni à 6 s (avant et après l'état `suspended` de 3,8 s). La capture rend la dernière image dessinée avant la couverture. Mutter n'envoie plus de rappel de trame à une surface cachée, et GTK 4 ne dessine qu'à ce rappel.
+- Signal `damaged` de `Meta.WindowActor` : 0 en 5 s de fixture au repos, 300 en 5 s d'animation (une par trame à 60 Hz).
+- **Verdict : A25 infirmée.** La capture de l'écran dépasse le budget de 30 ms au p95 d'un facteur 12, et aucune autre voie de GJS n'atteint les pixels sans encodage PNG. La fenêtre recouverte rend ses propres pixels, mais figés, et le signal de dommage existe.
+- Conséquence prévue par le PRD (US-095) : US-096 passe `BLOCKED`, US-097 (ScreenCast par libpipewire) devient P0 et passe en livraison 1. ScreenCast fait redessiner un client recouvert (audit 4.1), ce que la capture par l'extension ne fait pas.
+
+### US-097 : capture par ScreenCast et libpipewire
+
+Session `gnome` du lanceur (échelle 1,5, écran virtuel 1920x1080), `zig build session -- gnome selftest`, machine au repos.
+
+- `libpipewire-0.3.so.0` est chargée par `dlopen`, et ses types de fonctions viennent des en-têtes épinglés de PipeWire 1.6.12 (`build.zig.zon`, `protogen dlopen-types` limité au préfixe `pw_`). Un flux enregistre un moniteur (`RecordMonitor`, connecteur de `DisplayConfig`) ou une fenêtre (`RecordWindow`, `window-id` de Mutter), sans curseur. Il lit le nœud par son `object.serial` (`target.object`) et reçoit du BGRx en memfd : aucun modificateur n'est offert, donc pas de DMA-BUF.
+- 20 `screenshot` passent par une seule session ScreenCast, ouverte jusqu'à sa première image en 42,2 ms. En ReleaseFast, `screenshot` met 7,5 ms au p50 et 8,2 ms au p95 sur 39 appels avec l'extension (budget de 30 ms), 41,4 ms pour le premier appel, et 7,9 ms au p95 sans l'extension. En Debug : 162,6 ms au p95, dont 0,23 ms de capture.
+- Une fenêtre entièrement recouverte par le leurre plein écran rend ses propres pixels, alors que l'écran au même point montre le leurre. Un changement fait sous la couverture est dessiné par le client et arrive dans l'image 64 ms plus tard : ScreenCast fait redessiner une fenêtre recouverte, ce que la capture par l'extension ne faisait pas (A25).
+- Le champ mot de passe de la fixture qui contient s3cret est noir dans l'image de sa fenêtre.
+- Les premières images d'un flux de fenêtre peuvent être noires : sous une charge de 77, la texture de la fenêtre n'était pas encore peinte. Le backend attend une image non noire pendant 1 s au plus.
+- Arrêt par l'indicateur (D11) : le crochet de test fait ce que fait son clic, `_stopSharing()`, qui arrête chaque handle autre qu'un enregistrement, sessions RemoteDesktop comprises (2 handles ici : le flux et le presse-papiers). Le `pw_stream` ne signale rien dans les 2 s, mais le signal `Closed` de la session ScreenCast arrive en 15 ms. Le serveur le lit avant chaque outil, se met en pause, relâche ce qui est tenu, et `left_click` comme `screenshot` répondent « Partage d'écran arrêté par l'utilisateur : en pause. Attends qu'Arthur réarme. ». Après le réarmement, une nouvelle session capture.
+- Sans l'extension, `screenshot` passe par ce repli, et la table de capacités l'indique. Sans libpipewire (nom de bibliothèque absent), `screen_capture` est absente et `screenshot` répond le message du PRD.
+
+### A40 : presse-papiers de la session RemoteDesktop
+
+Contrôle `clipboard` du selftest, avec la fixture GTK 4 `--role clip`.
+
+- `EnableClipboard` émet aussitôt un `SelectionOwnerChanged` pour le propriétaire courant. Une copie de la fixture est signalée 2,2 ms plus tard, et `SelectionRead` en rend le texte en 0,8 ms.
+- Mutter 51 enveloppe `mime-types` dans un tuple `(as)` pour la session RemoteDesktop (`pack_mime_types`), alors que son interface `Clipboard` envoie `as`. Le backend lit les deux formes.
+- `SetSelection` puis `SelectionTransfer`, `SelectionWrite` et `SelectionWriteDone` : la fixture colle le texte que le serveur a écrit (2 transferts servis). Mutter refuse de lire la sélection propre d'une session (« Tried to read own selection ») : le serveur rend alors le texte qu'il a écrit.
+- Une copie qui porte `x-kde-passwordManagerHint` est refusée par le message de FR-26, sans son texte. Mutter ne donne pas le pid du propriétaire, d'où « une application inconnue » dans ce message, et une application `deny` n'est pas reconnue à son pid.
+- 9 000 chiffres sont tronqués selon FR-16 (« … 1040 caractères omis »).
+- Propriétaire arrêté par SIGSTOP : la réponse « Presse-papiers illisible : l'application propriétaire ne répond pas. » arrive en 200,8 ms. Une fois le propriétaire reparti, la lecture suivante rend son texte.
+- **Verdict : A40 validée.** Le repli par l'extension (`St.Clipboard`, `owner-changed` de `Meta.Selection`) n'est pas construit.
+
+### US-096 : capture GNOME complète par ScreenCast
+
+Session `gnome` du lanceur, `zig build session -- gnome selftest`, binaire Debug, machine au repos. Décision d'Arthur du 2026-11-29 (« Amendement du 2026-11-29 »).
+
+- Oracle (`capture-oracle`) : aux échelles 1, 2 et 1,5, l'image brute du flux de l'écran et celle que le Shell rend de sa scène (`CaptureScreen`, par memfd) ont la même taille, et 0,000 % des pixels diffèrent de plus de 8 sur un canal.
+- Géométrie (`capture-window`, `capture-scale`) : les six repères de la fixture `marks` sont à 1 px au plus de leur rectangle, dans l'image de l'écran comme dans celle de la fenêtre, aux échelles 1, 2 et 1,5. L'image brute de l'écran mesure 1920 px de large, soit 1920 x 1, 960 x 2 et 1280 x 1,5 ; celle de la fenêtre 560, 1120 et 840 px pour un cadre de 560 px logiques.
+- Flux d'une fenêtre : Mutter le dimensionne pour la plus grande taille que la fenêtre peut prendre (1920x1080 ici), écrit l'image de la fenêtre dans son coin en haut à gauche et des zéros au-delà, alpha compris. `SPA_META_VideoCrop` donne la taille de la texture, ombres du client comprises. Une fenêtre faite d'une seule surface est copiée telle quelle ; toute autre est repeinte hors écran à l'échelle de ressource de son acteur, l'échelle de l'écran arrondie au-dessus (2 pour 1,5), alors que le crop garde la taille de la texture (`meta_window_actor_paint_to_bitmap`, Mutter 51.1). Mesuré à 1,5 : crop de 882x494 pour un tampon de 588x329 logiques, image à l'échelle 2. Le backend lit l'échelle à l'étendue de l'image, sur la ligne qui passe par le milieu du cadre.
+- Dommages (`capture-damage`) : Mutter 51.1 joint `SPA_META_VideoDamage` à chaque image d'un flux d'écran (46 sur 46), mais toujours l'écran entier, au repos comme après un changement. La source le dit : le flux cumule ses dommages dans un observateur `BEFORE_PAINT`, que la scène appelle sans zone à redessiner, d'où l'écran entier (`meta_stage_before_paint`, `meta_stream_source_accumulate_damage`). Les régions de ces images viennent donc des tuiles de 64 px qui diffèrent de l'image précédente, hachées en entier (toutes les lignes) dans le fil de PipeWire par `neo_pixel_hash` : 45 images sur 46 réduites ainsi, la première ne sert que de référence. Un changement de couleur du nuancier donne 6 régions dans 640,384,640,384, soit 11 % de l'écran, qui touchent le nuancier, et le compteur de sa fenêtre avance.
+- Stabilisation : sans flux, une action pendant l'animation se stabilise en 50 ms, car AT-SPI ne signale rien. Sous un flux, elle reste occupée jusqu'à la relecture de l'arbre du cœur, deux lectures identiques à 250 ms d'intervalle (509 ms), comme sous Windows. Une fois l'animation arrêtée, elle se stabilise en 64 ms. Une animation qui alterne deux teintes se replie sur un flux qui enregistre une image sur deux : la fixture parcourt donc 8 teintes.
+- `ui-marks` : 44 éléments sur 44 marqués sur l'image de la fenêtre. En Debug, `ui_tree marks` met 174,4 ms au p95 et dépasse de 85,9 ms `screenshot` (79,9 ms) plus `ui_tree` (8,6 ms) : le dessin des repères est du code du cœur compilé en Debug. Le budget se mesure en ReleaseFast (ci-dessous).
+- Masque : le champ mot de passe qui contient s3cret est noir dans un `zoom` de 881x72 sur lui et 12 px autour, et la marge ne l'est pas (`password-mask-image`). Fenêtre minimisée : « Fenêtre minimisée : restaure-la avec window_set (state normal) avant la capture. », sans image, texte existant du cœur (`capture-minimized`). Client arrêté par SIGSTOP : l'image est refusée par le message de FR-42 (`capture-scan-refused`).
+- Indicateur (`capture-indicator`) : allumé pendant le flux d'un serveur neuf (2 handles, 1 avant), son handle disparu une fois le serveur arrêté.
+- Libellé (`capture-label`) : présent dans le flux, en action (80,8 % des canaux de son rectangle changent) comme en pause (71,7 %). Placé à `m.y + 8`, il descendait jusqu'à y = 35 et entrait de 3 px dans la zone de travail (y = 32) : il est maintenant centré dans la barre du haut (823,2,273,27), et le contrôle `indicator` de US-094 reste `ok` (un clic sur son centre atteint le canevas plein écran dessous).
+- Un changement d'échelle ferme les flux d'écran de Mutter (mesuré : la capture suivante répondait l'arrêt par l'utilisateur). Un `Closed` à moins de 3 s d'un `MonitorsChanged` rouvre le flux sans pause.
+- Budgets en ReleaseFast : serveur `zig build -Doptimize=ReleaseFast`, son `setup` et un nouveau Shell dans une session `gnome`, fixture GTK au premier plan, 40 appels de chaque après un premier, deux séries. `ui_tree marks` de la fenêtre met 13,8 ms au p95, moins que `screenshot` de la fenêtre (10,1 et 9,6 ms) plus `ui_tree` (6,2 et 6,3 ms) : 2,5 et 2,2 ms en deçà, budget de 8 ms au-delà. `screenshot` de l'écran 1920x1080 met 11,9 et 12,4 ms au p95 (budget de 30 ms), contre 8,2 ms pour US-097 sans fixture ouverte ni hachage des tuiles.

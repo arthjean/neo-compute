@@ -78,6 +78,18 @@ pub fn build(b: *std.Build) void {
     imports_run.has_side_effects = true;
     test_step.dependOn(&imports_run.step);
 
+    // Where a process may be created (US-099, P10, FR-56): nowhere in
+    // src/core/, and in src/backend/linux/ only by the launcher, the
+    // wlroots guardian and the selftest and probe files.
+    const spawn_tests = b.addTest(.{
+        .root_module = b.createModule(.{ .root_source_file = b.path("tests/spawn_sites_test.zig"), .target = b.graph.host, .optimize = .Debug }),
+        .filters = filters,
+    });
+    const spawn_run = b.addRunArtifact(spawn_tests);
+    spawn_run.setCwd(b.path("."));
+    spawn_run.has_side_effects = true;
+    test_step.dependOn(&spawn_run.step);
+
     // A name absent from the metadata fails generation and names the closest one.
     const missing = b.addRunArtifact(win32.gen().generator);
     missing.addFileArg(b.path("tests/fixtures/missing_api.zon"));
@@ -145,6 +157,9 @@ pub fn build(b: *std.Build) void {
     if (os == .linux and !fake_backend) {
         // The Linux backend's own tests (window handles, US-071).
         const linux_tests = b.addTest(.{ .root_module = serverModule(b, &win32, target, optimize, false).import_table.get("backend_linux").?, .filters = filters });
+        // The processes those tests start (a private bus, a renamed copy of
+        // a binary): outside src/backend/linux/, which creates none (P10).
+        linux_tests.root_module.addImport("test_processes", b.createModule(.{ .root_source_file = b.path("tests/linux/test_processes.zig"), .target = target, .optimize = optimize }));
         // From the repository root: the byte tests read tests/linux/golden/.
         const linux_run = b.addRunArtifact(linux_tests);
         linux_run.setCwd(b.path("."));
@@ -434,6 +449,19 @@ fn serverModule(b: *std.Build, win32: *Win32, target: std.Build.ResolvedTarget, 
                 const out = types.addOutputFileArg("xkbcommon.zig");
                 linux.addImport("xkbcommon_h", b.createModule(.{ .root_source_file = out, .target = target, .optimize = optimize }));
             }
+            // libpipewire's headers (US-097): GNOME's ScreenCast frames,
+            // the library loaded with dlopen like libxkbcommon.
+            if (b.lazyDependency("pipewire", .{})) |dep| {
+                const header = b.addTranslateC(.{ .root_source_file = b.path("src/backend/linux/gnome/pipewire.h"), .target = target, .optimize = optimize, .link_libc = true });
+                header.addIncludePath(dep.path("pipewire-1.6.12/src"));
+                header.addIncludePath(dep.path("pipewire-1.6.12/spa/include"));
+                const types = b.addRunArtifact(linux_protocols.?.tool());
+                types.addArg("dlopen-types");
+                types.addFileArg(header.getOutput());
+                const out = types.addOutputFileArg("pipewire.zig");
+                types.addArg("pw_");
+                linux.addImport("pipewire_h", b.createModule(.{ .root_source_file = out, .target = target, .optimize = optimize, .link_libc = true }));
+            }
             // The kernel's uinput interface, for the A24 probe of a build
             // with test hooks (decision 0014, P12).
             const uinput_h = b.addTranslateC(.{ .root_source_file = b.path("src/backend/linux/gnome/uinput.h"), .target = target, .optimize = optimize, .link_libc = true });
@@ -645,6 +673,7 @@ const local_protocol_files = [_][]const u8{
     "bindings/linux/introspected/org.a11y.Bus.xml",
     "bindings/linux/introspected/org.freedesktop.DBus.Monitoring.xml",
     "bindings/linux/introspected/org.kde.KWin.EIS.RemoteDesktop.xml",
+    "bindings/linux/introspected/org.freedesktop.systemd1.Manager.xml",
     "src/backend/linux/gnome/extension/org.neocompute.Shell1.xml",
     "src/backend/linux/gnome/extension/org.neocompute.Shell1.Test.xml",
 };

@@ -360,6 +360,21 @@ test "executables, scripts, shortcuts, URIs and network paths are refused before
     try testing.expectEqual(@as(u32, 0), h.backend.launch_calls);
 }
 
+test "a backend that reads a file's type refuses a program and names a type without application, before any launch (US-124)" {
+    var h: Harness = .{};
+    harness(&h, .{});
+    defer h.deinit();
+    h.backend.typed_paths = &.{
+        .{ .kind = .file, .full = "C:\\Users\\arthur\\outil", .type = "application/x-executable", .program = "fichier exécutable" },
+        .{ .kind = .file, .full = "C:\\Users\\arthur\\binaire.txt", .type = "text/plain", .program = "application/x-executable" },
+        .{ .kind = .file, .full = "C:\\Users\\arthur\\donnees.nctest", .type = "application/x-neocompute-test" },
+    };
+    try expectError(try h.call("app_launch", "{\"path\":\"C:\\\\Users\\\\arthur\\\\outil\"}"), "app_launch n'ouvre que des documents et des dossiers : fichier exécutable refusé");
+    try expectError(try h.call("app_launch", "{\"path\":\"C:\\\\Users\\\\arthur\\\\binaire.txt\"}"), "app_launch n'ouvre que des documents et des dossiers : application/x-executable refusé");
+    try expectError(try h.call("app_launch", "{\"path\":\"C:\\\\Users\\\\arthur\\\\donnees.nctest\"}"), "Aucune application pour application/x-neocompute-test : ouvre le fichier avec une application nommée.");
+    try testing.expectEqual(@as(u32, 0), h.backend.launch_calls);
+}
+
 test "an 8.3 name of a refused file, a type Windows classes as dangerous and a file that runs itself are refused before any launch" {
     var h: Harness = .{};
     harness(&h, .{});

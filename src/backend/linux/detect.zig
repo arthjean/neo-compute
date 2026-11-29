@@ -15,6 +15,7 @@ const wl = @import("wire/wayland.zig");
 const sock = @import("wire/sock.zig");
 const capabilities = @import("capabilities.zig");
 const shell = @import("gnome/shell.zig");
+const screencast = @import("gnome/screencast.zig");
 const extension = @import("gnome/extension.zig");
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
@@ -168,6 +169,8 @@ pub fn detect(a: Allocator, gpa: Allocator, env: *const Environ.Map, bus: ?*dbus
 /// The extension's state for the table under GNOME.
 pub const Helper = struct {
     status: shell.Status = .absent,
+    /// libpipewire loads (US-097): ScreenCast's frames can be read.
+    pipewire: bool = true,
 };
 
 /// The capability table of a detected session.
@@ -235,11 +238,14 @@ fn composeGnome(t: *capabilities.Table, d: Detected, helper: Helper) void {
         t.yes(.keyboard, "Mutter RemoteDesktop, EI, disposition XKB du clavier EI", .{});
         t.yes(.clipboard, "Mutter RemoteDesktop", .{});
     }
-    // The extension captures nothing yet: its capture waits for A25
-    // (US-095, US-096), so only ScreenCast offers one.
-    if (d.screencast) {
-        t.yes(.screen_capture, "Mutter ScreenCast", .{});
-        t.yes(.window_capture, "Mutter ScreenCast, RecordWindow", .{});
+    // Probe A25 found the extension's capture too slow (US-095): only
+    // ScreenCast captures, read through libpipewire (US-097).
+    if (d.screencast and !helper.pipewire) {
+        t.noWith(.screen_capture, "libpipewire introuvable", screencast.missing_text);
+        t.noWith(.window_capture, "libpipewire introuvable", screencast.missing_text);
+    } else if (d.screencast) {
+        t.yes(.screen_capture, "Mutter ScreenCast, libpipewire 0.3 (indicateur de partage d'écran allumé, D11)", .{});
+        t.yes(.window_capture, "Mutter ScreenCast, RecordWindow, libpipewire 0.3", .{});
     } else {
         t.no(.screen_capture, "org.gnome.Mutter.ScreenCast absent", "Ouvre une session GNOME sous Wayland.");
         t.no(.window_capture, "org.gnome.Mutter.ScreenCast absent", "Ouvre une session GNOME sous Wayland.");

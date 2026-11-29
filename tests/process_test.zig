@@ -462,3 +462,68 @@ test "without XDG_RUNTIME_DIR the Linux server refuses every action and says why
         try testing.expect(std.mem.indexOf(u8, answer, "\"isError\":true") != null);
     }
 }
+
+/// A `/proc` file read to its end (each reports a size of 0), or null.
+fn readProc(buf: []u8, comptime f: []const u8, args: anytype) ?[]const u8 {
+    const linux = std.os.linux;
+    var path_buf: [128]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&path_buf, f, args, 0) catch return null;
+    const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var len: usize = 0;
+    while (len < buf.len) {
+        const n = linux.read(fd, buf[len..].ptr, buf.len - len);
+        if (linux.errno(n) != .SUCCESS or n == 0) break;
+        len += n;
+    }
+    return buf[0..len];
+}
+
+/// Whether `pid` is gone or a zombie.
+fn dead(pid: u32) bool {
+    var buf: [1024]u8 = undefined;
+    const stat = readProc(&buf, "/proc/{d}/stat", .{pid}) orelse return true;
+    const close = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return true;
+    return close + 2 < stat.len and stat[close + 2] == 'Z';
+}
+
+test "the Linux server forks its application launcher at start, which holds none of its pipes and dies with it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [1024]u8 = undefined;
+    const home = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
+    var env = try testEnv(testing.allocator, home);
+    defer env.deinit();
+    var s: Server = .{};
+    try s.start(io, &env, &.{});
+    _ = try s.send(init_line);
+    const server: u32 = @intCast(s.child.id.?);
+    // US-099: one child, the launcher, forked from the server itself.
+    var buf: [1024]u8 = undefined;
+    const kids = std.mem.trim(u8, readProc(&buf, "/proc/{d}/task/{d}/children", .{ server, server }).?, " \n");
+    try testing.expect(kids.len > 0 and std.mem.indexOfScalar(u8, kids, ' ') == null);
+    const launcher = try std.fmt.parseInt(u32, kids, 10);
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var link_buf: [64]u8 = undefined;
+    const exe = exe_buf[0..try std.Io.Dir.readLinkAbsolute(io, try std.fmt.bufPrint(&link_buf, "/proc/{d}/exe", .{launcher}), &exe_buf)];
+    try testing.expect(std.mem.endsWith(u8, exe, "neo-compute"));
+    // Its stdin and stdout are /dev/null: the client's pipes are the
+    // server's alone.
+    for ([_]u8{ 0, 1 }) |fd| {
+        const target = exe_buf[0..try std.Io.Dir.readLinkAbsolute(io, try std.fmt.bufPrint(&link_buf, "/proc/{d}/fd/{d}", .{ launcher, fd }), &exe_buf)];
+        try testing.expectEqualStrings("/dev/null", target);
+    }
+    // PR_SET_PDEATHSIG: a server killed outright takes the launcher along.
+    try std.posix.kill(@intCast(server), .KILL);
+    _ = s.child.wait(io) catch {};
+    const t0 = nowNs(io);
+    while (!dead(launcher) and nowNs(io) - t0 < 2 * std.time.ns_per_s) _ = std.os.linux.nanosleep(&.{ .sec = 0, .nsec = std.time.ns_per_ms }, null);
+    const took_ms = @divTrunc(nowNs(io) - t0, std.time.ns_per_ms);
+    std.debug.print("process: launcher {d} of server {d} gone {d} ms after SIGKILL\n", .{ launcher, server, took_ms });
+    try testing.expect(dead(launcher));
+    try testing.expect(took_ms < 100);
+}

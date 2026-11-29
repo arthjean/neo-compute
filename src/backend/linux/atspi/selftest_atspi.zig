@@ -88,9 +88,9 @@ pub fn handleStarting(backend: *Linux, a: Allocator, io: std.Io, prefix: []const
 }
 
 /// One line of a tree or a search: its id, role, name and rectangle.
-const Line = struct { id: []const u8, role: []const u8, name: []const u8, rect: [4]i32, text: []const u8 };
+pub const Line = struct { id: []const u8, role: []const u8, name: []const u8, rect: [4]i32, text: []const u8 };
 
-fn parseLine(raw: []const u8) ?Line {
+pub fn parseLine(raw: []const u8) ?Line {
     const s = std.mem.trimStart(u8, raw, " ");
     const sp = std.mem.indexOfScalar(u8, s, ' ') orelse return null;
     const id = s[0..sp];
@@ -110,7 +110,7 @@ fn parseLine(raw: []const u8) ?Line {
 }
 
 /// The first line of `text` with `role` and exactly `name`.
-fn lineOf(text: []const u8, role: []const u8, name: []const u8) ?Line {
+pub fn lineOf(text: []const u8, role: []const u8, name: []const u8) ?Line {
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
         const l = parseLine(raw) orelse continue;
@@ -261,11 +261,11 @@ fn findControl(r: *Report, server: *Server, a: Allocator, gtk: u64, chrome: ?u64
 }
 
 /// `ui_act` on the element `id` with `rest` (more JSON fields).
-fn act(server: *Server, a: Allocator, id: []const u8, action: []const u8, rest: []const u8) gs.Answer {
+pub fn act(server: *Server, a: Allocator, id: []const u8, action: []const u8, rest: []const u8) gs.Answer {
     return call(server, a, "ui_act", argsOf(a, "{{\"id\":\"{s}\",\"action\":\"{s}\",\"observe\":\"none\"{s}}}", .{ id, action, rest }));
 }
 
-fn idIn(server: *Server, a: Allocator, handle: u64, query: []const u8, role: []const u8, name: []const u8) ?[]const u8 {
+pub fn idIn(server: *Server, a: Allocator, handle: u64, query: []const u8, role: []const u8, name: []const u8) ?[]const u8 {
     const got = call(server, a, "ui_find", argsOf(a, "{{\"query\":\"{s}\",\"window\":\"0x{x}\"}}", .{ query, handle }));
     if (got.is_error) return null;
     return (lineOf(got.text, role, name) orelse return null).id;

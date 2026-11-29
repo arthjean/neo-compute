@@ -48,7 +48,8 @@ const existing_after_ms = 1500;
 
 const oom = "Mémoire insuffisante : réessaie.";
 
-fn deniedMessage(arena: std.mem.Allocator, what: []const u8) []const u8 {
+/// The refusal of a path that names a program, not a document (FR-25).
+pub fn deniedMessage(arena: std.mem.Allocator, what: []const u8) []const u8 {
     return fmt(arena, "app_launch n'ouvre que des documents et des dossiers : {s} refusé", .{what});
 }
 
@@ -121,8 +122,21 @@ pub fn lookup(ctx: anytype, name: []const u8) Lookup {
     return switch (m) {
         .found => |app| .{ .ok = app },
         .ambiguous => |names| .{ .err = fmt(ctx.arena, "Plusieurs applications correspondent à « {s} » : {s} ; précise le nom", .{ name, std.mem.join(ctx.arena, ", ", names) catch return .{ .err = oom } }) },
-        .none => .{ .err = fmt(ctx.arena, "Aucune application « {s} » dans le menu Démarrer : vérifie le nom ou passe un AUMID", .{name}) },
+        .none => .{ .err = fmt(ctx.arena, notFound(@TypeOf(ctx.backend.*)), .{name}) },
     };
+}
+
+/// The answer to a name no application of the catalog matches: the
+/// backend's texts say where the catalog comes from (the Start menu, the
+/// desktop entries), Windows' by default.
+fn notFound(comptime Backend: type) []const u8 {
+    if (@hasDecl(Backend, "texts") and @hasDecl(Backend.texts, "app_not_found")) return Backend.texts.app_not_found;
+    return "Aucune application « {s} » dans le menu Démarrer : vérifie le nom ou passe un AUMID";
+}
+
+/// The answer to a document no application opens (US-124).
+pub fn noApplication(arena: std.mem.Allocator, @"type": []const u8) []const u8 {
+    return fmt(arena, "Aucune application pour {s} : ouvre le fichier avec une application nommée.", .{@"type"});
 }
 
 fn contains(list: []const u64, h: u64) bool {
@@ -229,7 +243,14 @@ pub fn launch(ctx: anytype, name: ?[]const u8, path: ?[]const u8, observe: ?a11y
             ctx.denied = true;
             return Result.err(deniedMessage(ctx.arena, ext));
         }
-        exe = if (info.kind == .directory) "explorer.exe" else if (ext.len > 0) ctx.backend.defaultApp(ctx.arena, ext) else null;
+        // A backend that read the file's type from its content (US-124)
+        // knows whether it is a program and which application opens it.
+        if (info.program) |what| {
+            ctx.denied = true;
+            return Result.err(deniedMessage(ctx.arena, what));
+        }
+        if (info.type) |t| if (info.app == null) return Result.err(noApplication(ctx.arena, t));
+        exe = if (info.type != null) info.app else if (info.kind == .directory) "explorer.exe" else if (ext.len > 0) ctx.backend.defaultApp(ctx.arena, ext) else null;
         if (exe) |e| if (ctx.session.policy.levelOf(e) == .deny) {
             ctx.denied = true;
             return Result.err(denyMessage(ctx, e));

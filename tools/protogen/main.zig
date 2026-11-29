@@ -624,10 +624,12 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len == 4 and std.mem.eql(u8, args[1], "dlopen-types")) {
+    // dlopen-types <in> <out> [prefix]: only functions named with the
+    // prefix become types, the others (libc's) stay linked.
+    if ((args.len == 4 or args.len == 5) and std.mem.eql(u8, args[1], "dlopen-types")) {
         const cwd = std.Io.Dir.cwd();
         const src = try cwd.readFileAlloc(io, args[2], arena, .limited(16 << 20));
-        try cwd.writeFile(io, .{ .sub_path = args[3], .data = try dlopenTypes(arena, src) });
+        try cwd.writeFile(io, .{ .sub_path = args[3], .data = try dlopenTypes(arena, src, if (args.len == 5) args[4] else "") });
         return 0;
     }
     if (args.len < 3) {
@@ -667,20 +669,22 @@ pub fn main(init: std.process.Init) !u8 {
 /// `pub extern fn name(params) Ret;` becomes
 /// `pub const name = fn (params) callconv(.c) Ret;`. A library loaded
 /// with dlopen takes its function types from its own header this way,
-/// and the binary keeps no reference to its symbols.
-pub fn dlopenTypes(a: Allocator, src: []const u8) Allocator.Error![]const u8 {
+/// and the binary keeps no reference to its symbols. With a `prefix`,
+/// only the functions it names change: a header that includes libc's
+/// keeps `memcpy` an extern its inline functions call.
+pub fn dlopenTypes(a: Allocator, src: []const u8, prefix: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var lines = std.mem.splitScalar(u8, src, '\n');
     var first = true;
     while (lines.next()) |line| {
         if (!first) try out.append(a, '\n');
         first = false;
-        const prefix = "pub extern fn ";
-        if (!std.mem.startsWith(u8, line, prefix) or !std.mem.endsWith(u8, line, ";")) {
+        const head = "pub extern fn ";
+        if (!std.mem.startsWith(u8, line, head) or !std.mem.endsWith(u8, line, ";") or !std.mem.startsWith(u8, line[head.len..], prefix)) {
             try out.appendSlice(a, line);
             continue;
         }
-        const rest = line[prefix.len..];
+        const rest = line[head.len..];
         const paren = std.mem.indexOfScalar(u8, rest, '(') orelse {
             try out.appendSlice(a, line);
             continue;
@@ -702,7 +706,10 @@ pub fn dlopenTypes(a: Allocator, src: []const u8) Allocator.Error![]const u8 {
         const name = rest[0..paren];
         const params = rest[paren .. close + 1];
         const ret = std.mem.trim(u8, rest[close + 1 .. rest.len - 1], " ");
-        try out.print(a, "pub const {s} = fn {s} callconv(.c) {s};", .{ name, params, ret });
+        // A function the header also defines inline is declared with its
+        // calling convention already (libpipewire's spa_pod_body_get_*).
+        const conv = if (std.mem.startsWith(u8, ret, "callconv(")) "" else "callconv(.c) ";
+        try out.print(a, "pub const {s} = fn {s} {s}{s};", .{ name, params, conv, ret });
     }
     return out.items;
 }
@@ -716,12 +723,23 @@ test "translate-c functions become function types for dlopen" {
         \\pub const struct_x = opaque {};
         \\pub extern fn x_new(flags: c_int) ?*struct_x;
         \\pub extern fn x_cb(f: ?*const fn (c_int) callconv(.c) void, ...) void;
-    );
+        \\pub extern fn x_get(pod: [*c]const u8) callconv(.c) c_int;
+    , "");
     try testing.expectEqualStrings(
         \\pub const struct_x = opaque {};
         \\pub const x_new = fn (flags: c_int) callconv(.c) ?*struct_x;
         \\pub const x_cb = fn (f: ?*const fn (c_int) callconv(.c) void, ...) callconv(.c) void;
+        \\pub const x_get = fn (pod: [*c]const u8) callconv(.c) c_int;
     , out);
+    // With a prefix, libc's functions stay externs.
+    const kept = try dlopenTypes(arena.allocator(),
+        \\pub extern fn memcpy(d: ?*anyopaque, s: ?*const anyopaque, n: c_ulong) ?*anyopaque;
+        \\pub extern fn x_new(flags: c_int) ?*struct_x;
+    , "x_");
+    try testing.expectEqualStrings(
+        \\pub extern fn memcpy(d: ?*anyopaque, s: ?*const anyopaque, n: c_ulong) ?*anyopaque;
+        \\pub const x_new = fn (flags: c_int) callconv(.c) ?*struct_x;
+    , kept);
 }
 
 const testing = std.testing;

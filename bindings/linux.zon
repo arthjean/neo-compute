@@ -44,13 +44,33 @@
             .source = "mutter",
             .file = "data/dbus-interfaces/org.gnome.Mutter.RemoteDesktop.xml",
             .interface = "org.gnome.Mutter.RemoteDesktop.Session",
-            .members = .{ "Start", "Stop", "Closed", "SessionId", "ConnectToEIS" },
+            .members = .{ "Start", "Stop", "Closed", "SessionId", "ConnectToEIS", "EnableClipboard", "SetSelection", "SelectionWrite", "SelectionWriteDone", "SelectionRead", "SelectionOwnerChanged", "SelectionTransfer" },
         },
         .{
             .source = "mutter",
             .file = "data/dbus-interfaces/org.gnome.Mutter.DisplayConfig.xml",
             .interface = "org.gnome.Mutter.DisplayConfig",
             .members = .{ "GetCurrentState", "ApplyMonitorsConfig", "MonitorsChanged" },
+        },
+        // EP-025: the screen and window frames of GNOME's ScreenCast,
+        // read through PipeWire (US-097).
+        .{
+            .source = "mutter",
+            .file = "data/dbus-interfaces/org.gnome.Mutter.ScreenCast.xml",
+            .interface = "org.gnome.Mutter.ScreenCast",
+            .members = .{"CreateSession"},
+        },
+        .{
+            .source = "mutter",
+            .file = "data/dbus-interfaces/org.gnome.Mutter.ScreenCast.xml",
+            .interface = "org.gnome.Mutter.ScreenCast.Session",
+            .members = .{ "Start", "Stop", "Closed", "RecordMonitor", "RecordWindow" },
+        },
+        .{
+            .source = "mutter",
+            .file = "data/dbus-interfaces/org.gnome.Mutter.ScreenCast.xml",
+            .interface = "org.gnome.Mutter.ScreenCast.Stream",
+            .members = .{ "PipeWireStreamAdded", "Parameters" },
         },
         .{
             .source = "gnome_shell",
@@ -88,7 +108,7 @@
             .source = "neocompute",
             .file = "org.neocompute.Shell1.Test.xml",
             .interface = "org.neocompute.Shell1.Test",
-            .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts" },
+            .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts", "CaptureScreen", "CaptureWindow", "GetDataReaches", "WatchDamage", "DamageCount", "SharingIndicator", "StopSharing" },
         },
         // AT-SPI (EP-023): the accessibility bus, its registry and the
         // interfaces of the elements the backend reads and acts on.
@@ -169,6 +189,14 @@
             .file = "xml/Event.xml",
             .interface = "org.a11y.atspi.Event.Object",
             .members = .{ "ChildrenChanged", "StateChanged", "TextChanged", "PropertyChange" },
+        },
+        // US-099: the launcher moves an application it started into a
+        // scope of its own when the user's systemd manager answers.
+        .{
+            .source = "introspected",
+            .file = "org.freedesktop.systemd1.Manager.xml",
+            .interface = "org.freedesktop.systemd1.Manager",
+            .members = .{"StartTransientUnit"},
         },
         .{
             .source = "kwin_main",

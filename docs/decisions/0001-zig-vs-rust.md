@@ -53,7 +53,7 @@ Zig et C paient le même coût, à la variance du système près : le goulot est
 |---|---|---|
 | 1 | US-001 échoue après 2 tentatives sur un critère bloquant | Non : un crash de vtable (erreur de transcription), corrigé à la première correction |
 | 2 | Dérive > 5 MB ou handles > 0 sur 10 000 itérations | Non : +3,2 MB, -5 handles |
-| 3 | 3 défauts distincts imputables à la couche COM Zig, chacun > 2 tentatives | Compteur : 3 défauts (index de vtable, type de `UIA_E_ELEMENTNOTAVAILABLE`, comparaison signée de `UIA_E_TIMEOUT` en revue EP-005), 1 tentative chacun, donc 0 défaut au-delà de 2 tentatives. À tenir à jour jusqu'à la fin du PRD |
+| 3 | 3 défauts distincts imputables à la couche COM Zig, chacun > 2 tentatives | Compteur : 7 défauts, 3 COM (index de vtable, type de `UIA_E_ELEMENTNOTAVAILABLE`, comparaison signée de `UIA_E_TIMEOUT` en revue EP-005) et 4 de la couche C Linux étendue par la décision 0014 D12 (`dlopen-types` sur les en-têtes de libpipewire, US-097 ; lecture des tampons d'un flux de fenêtre, US-096 ; tampons libérés à un changement de format, revue EP-025). Le sixième a pris 3 tentatives, chacun des autres 1 : 1 défaut au-delà de 2 tentatives, sur les 3 qui déclenchent la condition. À tenir à jour jusqu'à la fin du PRD |
 | 4 | Le générateur US-005 ne produit pas les interfaces requises en 2 sessions | Faux : toutes les interfaces de la liste sont générées en 1 session (section US-005) |
 
 ## Décision
@@ -76,3 +76,28 @@ Conclusion US-005 : la condition 4 est fausse, la condition 3 compte 2 défauts 
 ## Revue EP-005 : troisième défaut COM
 
 La revue de EP-005 (2026-11-05) a trouvé dans `readPositions` (`src/backend/windows/uia.zig`, US-022) la comparaison `com.lastHr() == @as(w.HRESULT, @bitCast(@as(u32, w.UIA_E_TIMEOUT)))` : un `u32` comparé à un `i32` négatif. Zig compile cette comparaison entre signes différents et la rend toujours fausse (sonde : `false`), si bien qu'un timeout du provider ne posait jamais `{partial: timeout}`. Même cause que le deuxième défaut (metadata `UIA_E_*` en `u32`, `HRESULT` en `i32`), nouvelle occurrence : comptée au titre de la condition 3, corrigée à la première tentative. `com.lastWas(code: u32)` remplace la comparaison à la main ; un `HRESULT` signé passé à sa place est refusé à la compilation.
+
+## US-097 : couche C de libpipewire (décision 0014 D12)
+
+Deux défauts du générateur `protogen dlopen-types`, le premier contact avec des en-têtes qui définissent des fonctions inline. Chacun a été corrigé à la première tentative et compte au titre de la condition 3.
+
+1. **Convention d'appel doublée.** translate-c déclare déjà `callconv(.c)` sur une fonction qu'un en-tête définit aussi en inline (`spa_pod_body_get_bool`), et le générateur en ajoutait une seconde : le module ne compilait pas. Il n'ajoute plus la convention quand le type de retour la porte déjà (test de `tools/protogen/main.zig`).
+2. **libc transformée en types.** Les fonctions inline de SPA appellent `memcpy` et `strlen`, que le générateur changeait en types de fonction comme celles de libpipewire : `memcpy(...)` devenait l'appel d'un type. Un préfixe (`pw_`) limite désormais la transformation aux fonctions de la bibliothèque chargée, et la libc reste liée.
+
+Aucun défaut de threads, de tampons ni de descripteurs à l'exécution : le flux, sa boucle `pw_thread_loop` et la copie des images sous son verrou ont tourné à la première écriture (selftest `screencast`). Un comportement de l'API, pas un défaut, a été mesuré : un `pw_stream` dont Mutter ferme la session ne passe ni à l'état d'erreur ni à l'état déconnecté dans les 2 s qui suivent, si bien que la fin d'un partage se lit sur le signal `Closed` de la session ScreenCast.
+
+## US-096 : tampons d'un flux de fenêtre (décision 0014 D12)
+
+Un défaut de la couche C, venu de US-097 et trouvé par les contrôles de géométrie de US-096 : le backend lisait l'image d'un flux de fenêtre comme le cadre de la fenêtre posé en haut à gauche du tampon. Un flux de fenêtre de Mutter est dimensionné pour la plus grande taille que la fenêtre peut prendre, et l'image de la fenêtre y garde les ombres de son client. Le contrôle de US-097 regardait le centre de l'image et ne le voyait pas.
+
+Il a fallu 3 tentatives, donc il compte au-delà de 2 au titre de la condition 3 :
+
+1. Décaler le cadre dans l'image du tampon, à l'échelle de la taille du flux sur celle du tampon. Faux : le flux mesurait 1920x1080 pour une fenêtre de 828x629.
+2. Lire la taille du tampon dans `SPA_META_VideoCrop`. Juste aux échelles 1 et 2, faux à 1,5 : Mutter repeint hors écran une fenêtre qui n'est pas une surface unique, à l'échelle de l'écran arrondie au-dessus, alors que le crop garde la taille de la texture.
+3. Lire l'échelle à l'étendue de l'image (Mutter remplit de zéros, alpha compris, ce qui dépasse l'image) : les six repères à 1 px au plus aux échelles 1, 2 et 1,5.
+
+La cause est une sémantique de Mutter que ni la documentation de PipeWire ni celle de ScreenCast ne décrivent, lue dans la source de Mutter 51.1 (`meta_window_actor_paint_to_bitmap`). Ce n'est pas une faiblesse de Zig : Rust lirait ce tampon de la même façon. Le défaut compte quand même, puisque la condition porte sur la couche et non sur le langage. Aucun défaut de threads ni de descripteurs : le hachage des tuiles tourne dans le fil de PipeWire, sous son verrou, à la première écriture.
+
+## Revue EP-025 : tampons d'un flux à un changement de format (décision 0014 D12)
+
+La revue d'EP-025 (2026-11-29) a trouvé un défaut de durée de vie dans `onParam` (`src/backend/linux/gnome/screencast.zig`, US-097) : à un nouveau format, le fil de PipeWire libérait et réallouait les trois tampons d'images, celui que le cœur lisait compris (l'image rendue par `shot` vaut jusqu'à la capture suivante du même flux), et les nouveaux tampons gardaient les anciens octets de l'allocateur jusqu'à la première image. Corrigé à la première tentative : le tampon de devant remplacé n'est libéré qu'à la capture suivante, les nouveaux sont mis à zéro, et `shot` refuse un tampon que l'allocation n'a pas pu remplacer. Il compte au titre de la condition 3, sans dépasser 2 tentatives. Le texte de la section US-097 ci-dessus (« aucun défaut de tampons ») ne vaut donc que pour l'écriture de US-097.

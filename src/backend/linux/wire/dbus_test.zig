@@ -350,52 +350,9 @@ test "twenty corrupted messages each close the connection with a typed error" {
 
 // ---------------------------------------------------------------- a private bus
 
-pub const PrivateBus = struct {
-    tmp: std.testing.TmpDir,
-    daemon: std.process.Child,
-    address: []const u8,
-    buf: [256]u8,
-
-    pub fn start(self: *PrivateBus) !void {
-        self.tmp = testing.tmpDir(.{});
-        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const dir = dir_buf[0..try self.tmp.dir.realPath(testing.io, &dir_buf)];
-        var conf_buf: [2048]u8 = undefined;
-        const conf = try std.fmt.bufPrint(&conf_buf,
-            \\<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
-            \\ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-            \\<busconfig>
-            \\  <type>session</type>
-            \\  <listen>unix:path={s}/bus</listen>
-            \\  <auth>EXTERNAL</auth>
-            \\  <policy context="default">
-            \\    <allow send_destination="*" eavesdrop="true"/>
-            \\    <allow eavesdrop="true"/>
-            \\    <allow own="*"/>
-            \\  </policy>
-            \\</busconfig>
-            \\
-        , .{dir});
-        try self.tmp.dir.writeFile(testing.io, .{ .sub_path = "bus.conf", .data = conf });
-        var arg_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
-        const arg = try std.fmt.bufPrint(&arg_buf, "--config-file={s}/bus.conf", .{dir});
-        self.daemon = try std.process.spawn(testing.io, .{ .argv = &.{ "dbus-daemon", "--nofork", "--nopidfile", arg }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
-        self.address = try std.fmt.bufPrint(&self.buf, "unix:path={s}/bus", .{dir});
-        const deadline = sock.deadlineIn(5000).?;
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/bus", .{dir}, 0);
-        while (sock.nowNs() < deadline) {
-            if (linux.errno(linux.access(path, 0)) == .SUCCESS) return;
-            _ = linux.nanosleep(&.{ .sec = 0, .nsec = 10 * std.time.ns_per_ms }, null);
-        }
-        return error.DaemonDidNotStart;
-    }
-
-    pub fn stop(self: *PrivateBus) void {
-        self.daemon.kill(testing.io);
-        self.tmp.cleanup();
-    }
-};
+/// A `dbus-daemon` of its own (tests/linux/test_processes.zig: no file of
+/// the backend starts a process, P10).
+pub const PrivateBus = @import("test_processes").PrivateBus;
 
 const test_iface = "org.neocompute.Test";
 const pipe_method: dbus.Method = .{ .interface = test_iface, .member = "Pipe", .in = "s", .out = "hs" };
@@ -466,32 +423,17 @@ test "Hello, a name, the pid of its owner, a signal by match rule and a descript
     try testing.expect(std.mem.startsWith(u8, client.errorName(), "org.freedesktop.DBus.Error."));
 }
 
-test "a call to a peer stopped by SIGSTOP fails between 200 and 220 ms" {
+test "a call to a peer that never answers, as one stopped by SIGSTOP, fails between 200 and 220 ms" {
     var b: PrivateBus = undefined;
     b.start() catch |e| if (e == error.FileNotFound) return error.SkipZigTest else return e;
     defer b.stop();
-    var ready: [2]i32 = undefined;
-    try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.pipe2(&ready, .{ .CLOEXEC = true })));
-    defer sock.closeAll(&ready);
-    const pid_rc = linux.fork();
-    try testing.expectEqual(linux.E.SUCCESS, linux.errno(pid_rc));
-    if (pid_rc == 0) {
-        // The peer: owns a name, says so, and never answers.
-        var peer = dbus.Connection.open(std.heap.page_allocator, b.address, 2000) catch linux.exit_group(1);
-        var pa: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-        _ = peer.requestName(pa.allocator(), "org.neocompute.Stopped", 1000) catch linux.exit_group(1);
-        _ = linux.write(ready[1], "r", 1);
-        while (true) _ = linux.nanosleep(&.{ .sec = 1, .nsec = 0 }, null);
-    }
-    const pid: linux.pid_t = @intCast(pid_rc);
-    defer {
-        _ = linux.kill(pid, .KILL);
-        var status: i32 = 0;
-        _ = linux.waitpid(pid, &status, 0);
-    }
-    var byte: [1]u8 = undefined;
-    try testing.expectEqual(@as(usize, 1), linux.read(ready[0], &byte, 1));
-    try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.kill(pid, .STOP)));
+    // The peer owns a name and never reads its socket: the bus queues the
+    // call there, as for a process stopped by SIGSTOP.
+    var peer = try dbus.Connection.open(testing.allocator, b.address, 2000);
+    defer peer.deinit();
+    var peer_arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer peer_arena.deinit();
+    try testing.expect(try peer.requestName(peer_arena.allocator(), "org.neocompute.Stopped", 1000));
 
     var client = try dbus.Connection.open(testing.allocator, b.address, 2000);
     defer client.deinit();

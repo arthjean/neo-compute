@@ -59,3 +59,7 @@ pub const descriptions = struct {
 pub const background_descriptions = struct {
     pub const ui_tree = "Accessibility tree of the target window (window, else the last one named or launched), one line per element id; since=last: changes only.";
 };
+
+/// `app_launch` with a name no desktop entry matches (US-099): the catalog
+/// is the session's desktop entries, not a Start menu.
+pub const app_not_found = "Aucune application « {s} » parmi les entrées .desktop de la session : vérifie le nom ou passe l'identifiant de son fichier .desktop";

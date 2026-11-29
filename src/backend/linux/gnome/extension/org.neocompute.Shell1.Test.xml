@@ -64,5 +64,65 @@
     <method name="EventCounts">
       <arg name="counts" type="a(sssbu)" direction="out"/>
     </method>
+    <!--
+      Probe A25 (US-095): the stage, or one window's actor painted
+      offscreen and cropped to its frame, written raw into the descriptor:
+      height rows of stride bytes, channels bytes per pixel (RGB or RGBA,
+      not premultiplied). The times are microseconds in the Shell: the
+      render (stage to texture, or actor to texture), composite_to_stream
+      (texture to pixbuf, then PNG), the write to the descriptor; png is
+      the size of the PNG composite_to_stream made.
+    -->
+    <method name="CaptureScreen">
+      <arg name="out" type="h" direction="in"/>
+      <arg name="width" type="u" direction="out"/>
+      <arg name="height" type="u" direction="out"/>
+      <arg name="stride" type="u" direction="out"/>
+      <arg name="channels" type="u" direction="out"/>
+      <arg name="render_us" type="t" direction="out"/>
+      <arg name="composite_us" type="t" direction="out"/>
+      <arg name="write_us" type="t" direction="out"/>
+      <arg name="png" type="t" direction="out"/>
+    </method>
+    <method name="CaptureWindow">
+      <arg name="out" type="h" direction="in"/>
+      <arg name="id" type="t" direction="in"/>
+      <arg name="width" type="u" direction="out"/>
+      <arg name="height" type="u" direction="out"/>
+      <arg name="stride" type="u" direction="out"/>
+      <arg name="channels" type="u" direction="out"/>
+      <arg name="render_us" type="t" direction="out"/>
+      <arg name="composite_us" type="t" direction="out"/>
+      <arg name="write_us" type="t" direction="out"/>
+      <arg name="png" type="t" direction="out"/>
+    </method>
+    <!--
+      Cogl's get_data into a Uint8Array from GJS: its return, and whether
+      any byte of the array changed.
+    -->
+    <method name="GetDataReaches">
+      <arg name="written" type="i" direction="out"/>
+      <arg name="reached" type="b" direction="out"/>
+    </method>
+    <!-- Counts the "damaged" signals of one window's actor; 0 stops. -->
+    <method name="WatchDamage">
+      <arg name="id" type="t" direction="in"/>
+    </method>
+    <method name="DamageCount">
+      <arg name="count" type="u" direction="out"/>
+    </method>
+    <!--
+      GNOME's screen sharing indicator (US-097, D11): whether it shows,
+      and how many ScreenCast handles it holds.
+    -->
+    <method name="SharingIndicator">
+      <arg name="visible" type="b" direction="out"/>
+      <arg name="handles" type="u" direction="out"/>
+    </method>
+    <!--
+      What a click on that indicator does: every sharing stops. In a test
+      session only, as the simulated gestures.
+    -->
+    <method name="StopSharing"/>
   </interface>
 </node>

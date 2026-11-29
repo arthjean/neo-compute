@@ -12,6 +12,11 @@
 //! - EP-022 under GNOME: `extension`, `windows-list`, `windows-manage`,
 //!   `windows-focus`, `displays` and `input-classify`
 //!   (gnome/selftest_gnome.zig).
+//! - EP-025 under GNOME: `screencast-reduced` and `screencast-missing`
+//!   before the extension, then `apps-catalog`, `app-launch`, `open-path`
+//!   (common/selftest_launch.zig), `screencast`, `screencast-window`,
+//!   `screencast-password`, `clipboard` and `screencast-stopped`
+//!   (gnome/selftest_capture.zig).
 //! - `ei`: under GNOME, Mutter's EIS: the absolute pointer at 20 points of
 //!   the fixture's canvas, each read back exact to the logical pixel, the
 //!   XKB keymap of the EI keyboard, a held key released < 50 ms after the
@@ -28,6 +33,7 @@ const sock = @import("wire/sock.zig");
 const capabilities = @import("capabilities.zig");
 const atspi_selftest = @import("atspi/selftest_atspi.zig");
 const gnome = @import("gnome/selftest_gnome.zig");
+const capture_selftest = @import("gnome/selftest_capture.zig");
 const input_selftest = @import("gnome/selftest_input.zig");
 const Linux = @import("../linux.zig").Linux;
 const Allocator = std.mem.Allocator;
@@ -104,6 +110,10 @@ pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Wri
 /// EP-022 under GNOME. On Arthur's own session the extension is his to
 /// install and its scale is his: `extension` and `displays` are skipped.
 fn gnomeControls(r: *Report, gpa: Allocator, io: std.Io, env: *const Environ.Map, real_session: bool) void {
+    // US-097: the reduced mode's capture, before the extension.
+    if (real_session) {
+        for ([_][]const u8{ "screencast-reduced", "screencast-missing" }) |name| r.skip(name, "real session: the extension may be installed", .{});
+    } else capture_selftest.reducedControls(r, gpa, io, env);
     if (real_session) {
         r.skip("extension", "real session: neo-compute setup is yours to run", .{});
     } else if (!gnome.extensionControl(r, gpa, io, env)) {
@@ -119,6 +129,13 @@ fn gnomeControls(r: *Report, gpa: Allocator, io: std.Io, env: *const Environ.Map
     if (real_session) {
         for ([_][]const u8{ "ui", "ui-find", "ui-act", "ui-find-wait", "password-mask", "ui-hung", "ui-find-cpu", "ui-coords" }) |name| r.skip(name, "real session: the fixtures stay in test sessions", .{});
     } else atspi_selftest.controls(r, gpa, io, env);
+    // EP-025: the application catalog, launch and documents (US-099,
+    // US-124), then ScreenCast's capture, the clipboard and the stop of
+    // the sharing (US-097, US-098).
+    @import("common/selftest_launch.zig").controls(r, gpa, io, env, real_session);
+    if (real_session) {
+        for ([_][]const u8{ "screencast", "screencast-window", "screencast-password", "clipboard", "screencast-stopped" } ++ @import("gnome/selftest_image.zig").names) |name| r.skip(name, "real session: the fixtures stay in test sessions", .{});
+    } else capture_selftest.controls(r, gpa, io, env);
     // Last: the session stays locked after it.
     input_selftest.lockedControl(r, gpa, io, env, real_session);
 }

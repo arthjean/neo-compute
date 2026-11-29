@@ -52,7 +52,7 @@ const budget_ms = 50;
 /// A test session of tools/linux-session (P12): NC_SESSION set and
 /// XDG_RUNTIME_DIR one folder `nc-<id>` under /run/user/<uid>, the rule of
 /// the extension's benchGuard.js.
-fn inBench(map: *const Environ.Map) bool {
+pub fn inBench(map: *const Environ.Map) bool {
     const session: []const u8 = map.get("NC_SESSION") orelse "";
     if (session.len == 0) return false;
     return benchRuntime(map.get("XDG_RUNTIME_DIR") orelse return false, std.os.linux.getuid());

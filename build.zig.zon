@@ -97,6 +97,14 @@
             .hash = "N-V-__8AALGdawC4U4VZt8pBwXK8gBVv2OTdm2naBwU9xHcb",
             .lazy = true,
         },
+        // The headers of libpipewire, loaded with dlopen for GNOME's
+        // ScreenCast (US-097), translated by translate-c; the library
+        // itself is the system's.
+        .pipewire = .{
+            .url = "https://github.com/PipeWire/pipewire/archive/refs/tags/1.6.12.tar.gz",
+            .hash = "N-V-__8AAFw13wBo38LB01DUsjSGCEEC1BrkB9ALL0BfNl-T",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

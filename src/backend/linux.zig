@@ -33,6 +33,8 @@ const gnome_input = @import("linux/gnome/input.zig");
 const killswitch = @import("linux/gnome/killswitch.zig");
 const ei = @import("linux/wire/ei.zig");
 const sock = @import("linux/wire/sock.zig");
+const screencast = @import("linux/gnome/screencast.zig");
+const gnome_clipboard = @import("linux/gnome/clipboard.zig");
 
 pub const Linux = struct {
     /// Instructions and added tool descriptions of the Linux server (D7).
@@ -98,10 +100,33 @@ pub const Linux = struct {
     kill: ?*killswitch.KillSwitch = null,
     /// `startIndicator` was called: the kill switch shows the label.
     label: bool = false,
+    /// libpipewire, loaded at start (P7): without it, no capture (US-097).
+    pipewire: ?screencast.Lib = null,
+    /// GNOME's ScreenCast streams, opened at the first capture (US-097).
+    cast: ?*screencast.ScreenCast = null,
+    /// The human control the kill switch shares, for the pause of a
+    /// sharing the user stopped (D11).
+    control: ?*core.control.Control = null,
+    /// The user stopped the screen sharing from GNOME's indicator: the
+    /// pause answers why until the re-arm (D11).
+    share_stopped: bool = false,
+    /// Pixels of a window frame resampled to its physical size.
+    window_pixels: std.ArrayList(u8) = .empty,
+    /// The damage count each display's last look for changes saw.
+    look_damage: [8]u64 = @splat(0),
+    /// The screen's changes over each watched window, counted from the
+    /// damage of its display's stream (`windowEvents`).
+    window_damage: [8]WindowDamage = @splat(.{}),
+    damage_scratch: [256]screencast.Region = undefined,
+    /// GNOME's clipboard, its RemoteDesktop session opened at the first
+    /// use (US-098).
+    clip: ?*gnome_clipboard.Clipboard = null,
 
     pub const Options = struct {
         /// The library dlopen loads for keyboard layouts.
         xkb_library: [:0]const u8 = xkb.library_name,
+        /// The library dlopen loads for ScreenCast's frames.
+        pipewire_library: [:0]const u8 = screencast.library_name,
         /// The environment of the session; without it nothing is detected
         /// (the backend's own unit tests).
         session: ?*const std.process.Environ.Map = null,
@@ -120,6 +145,7 @@ pub const Linux = struct {
         var self: Linux = .{ .windows = .init(gpa), .io = io, .gpa = gpa, .detect_arena = .init(gpa), .call_arena = .init(gpa), .scan_arena = .init(gpa), .session = options.session };
         self.xkb = xkb.Lib.load(options.xkb_library);
         self.caps.keyboard = self.xkb != null;
+        self.pipewire = screencast.Lib.load(options.pipewire_library);
         if (options.session) |map| self.detectSession(map);
         return self;
     }
@@ -136,7 +162,7 @@ pub const Linux = struct {
 
     fn compose(self: *Linux) void {
         const status: shell.Status = if (self.gnome) |g| g.status else .absent;
-        self.caps = detect.compose(self.detected, self.xkb != null, .{ .status = status });
+        self.caps = detect.compose(self.detected, self.xkb != null, .{ .status = status, .pipewire = self.pipewire != null });
     }
 
     /// The capability table, on stderr at start and atop the selftest.
@@ -171,6 +197,9 @@ pub const Linux = struct {
     /// `neo-compute input-probe` (US-083, A24).
     pub const inputProbe = @import("linux/gnome/input_probe.zig").run;
 
+    /// `neo-compute capture-probe` (US-095, A25).
+    pub const captureProbe = @import("linux/gnome/capture_probe.zig").run;
+
     /// The policy file and the audit folder (US-070): XDG base
     /// directories, the audit folder created with mode 0700.
     pub const places = xdg.places;
@@ -189,6 +218,19 @@ pub const Linux = struct {
             self.gpa.destroy(in);
         }
         self.input = null;
+        if (self.cast) |sc| {
+            sc.deinit();
+            self.gpa.destroy(sc);
+        }
+        self.cast = null;
+        if (self.clip) |cb| {
+            cb.deinit();
+            self.gpa.destroy(cb);
+        }
+        self.clip = null;
+        // libpipewire stays loaded: its threads may outlive the stream
+        // they served by a few instructions.
+        self.window_pixels.deinit(self.gpa);
         if (self.xkb) |lib| _ = std.c.dlclose(lib.handle);
         if (self.gnome) |*g| g.deinit();
         if (self.access) |a| a.close();
@@ -261,12 +303,15 @@ pub const Linux = struct {
         if (self.missing == null) self.missing = method;
     }
 
-    /// Clears the gap before a tool runs.
+    /// Clears the gap before a tool runs, and pauses first when the user
+    /// stopped the screen sharing since the last tool (D11): the dispatcher
+    /// reads the pause right after.
     pub fn clearGap(self: *Linux) void {
         self.missing = null;
         self.refused = null;
         self.text_route = .keys;
         self.typed = 0;
+        self.checkSharing();
     }
 
     /// Whether the running tool reached a method not implemented yet: its
@@ -321,6 +366,7 @@ pub const Linux = struct {
     /// Starts the GNOME kill switch's thread (US-094). Other families have
     /// none yet: their input stays refused (FR-53).
     pub fn startKillSwitch(self: *Linux, control: *core.control.Control, rearm: keys.Combo) void {
+        self.control = control;
         if (self.gnome == null or self.kill != null) return;
         const in = self.inputOf() orelse return;
         const ks = self.gpa.create(killswitch.KillSwitch) catch return;
@@ -353,6 +399,7 @@ pub const Linux = struct {
     /// A pause the kill switch set itself: while the extension is gone,
     /// input answers why (P1).
     pub fn pausedMessage(self: *Linux) ?[]const u8 {
+        if (self.share_stopped) return screencast.stopped_text;
         const ks = self.kill orelse return null;
         // A lock disables the extension (unlock-dialog mode): the lock is
         // what the user must hear of.
@@ -677,34 +724,219 @@ pub const Linux = struct {
         return display.displayAt(list, r.x + @divTrunc(r.w, 2), r.y + @divTrunc(r.h, 2));
     }
 
+    // ---------------------------------------------------------------- ScreenCast (US-097)
+
+    /// The ScreenCast reader, or null with the refusal set: no capture
+    /// on a locked screen (FR-59), after the user stopped the sharing
+    /// until the re-arm (D11), or without libpipewire.
+    fn castFor(self: *Linux, c: capabilities.Cap) ?*screencast.ScreenCast {
+        if (self.screenLocked()) {
+            self.refused = locked_text;
+            return null;
+        }
+        if (self.share_stopped) {
+            self.refused = screencast.stopped_text;
+            return null;
+        }
+        _ = self.desktop(c) orelse {
+            if (self.refused == null) self.gap("capture");
+            return null;
+        };
+        if (self.cast) |sc| return sc;
+        const lib = if (self.pipewire) |*l| l else {
+            self.refused = screencast.missing_text;
+            return null;
+        };
+        const sc = self.gpa.create(screencast.ScreenCast) catch return null;
+        sc.* = .init(self.gpa, self.io, self.session.?, lib);
+        self.cast = sc;
+        return sc;
+    }
+
+    /// A stream the server did not close ended: the user's stop, unless
+    /// the screen locked or the window went (D11). The server then pauses
+    /// as on its kill switch, and stays so until the physical re-arm.
+    fn checkSharing(self: *Linux) void {
+        if (self.share_stopped) {
+            // Re-armed since: the next capture opens a new sharing.
+            if (self.control) |ctl| if (!ctl.isPaused()) {
+                self.share_stopped = false;
+            };
+            return;
+        }
+        const sc = self.cast orelse return;
+        sc.pollClosed();
+        if (!sc.unexpected.load(.acquire)) return;
+        if (self.screenLocked()) {
+            _ = sc.ended(self, windowGone);
+            return;
+        }
+        if (!sc.ended(self, windowGone)) return;
+        self.share_stopped = true;
+        if (self.input) |in| in.releaseHeld();
+        if (self.control) |ctl| ctl.pause();
+    }
+
+    fn windowGone(self: *Linux, id: u64) bool {
+        const g = if (self.gnome) |*g| g else return true;
+        const list = g.windows(self.scratch()) orelse return false;
+        for (list) |w| if (w.id == id) return false;
+        return true;
+    }
+
+    /// The connector of display `index`.
+    fn connectorOf(self: *Linux, index: usize) ?[]const u8 {
+        const g = &self.gnome.?;
+        const l = g.currentLayout() orelse return null;
+        if (index >= l.len) return null;
+        return l.monitors[index].name();
+    }
+
+    fn shotFailed(self: *Linux, sc: *screencast.ScreenCast, shot: screencast.Shot) []const u8 {
+        const why = switch (shot) {
+            .ok => unreachable,
+            .stopped => screencast.stopped_text,
+            .ended => blk: {
+                // The user's stop, or a lock: either says so now.
+                self.checkSharing();
+                break :blk self.pausedMessage() orelse if (self.screenLocked()) locked_text else sc.why;
+            },
+            .failed => |m| m,
+        };
+        if (self.refused == null) self.refused = why;
+        return why;
+    }
+
+    /// The last frame ScreenCast gave of display `index` (US-097): the
+    /// stream stays open, and a static screen sends no frame.
     pub fn capture(self: *Linux, index: usize, arena: std.mem.Allocator) display.CaptureResult {
-        _ = .{ index, arena };
-        if (self.screenLocked()) {
-            self.refused = locked_text;
-            return .{ .failed = locked_text };
-        }
-        self.gap("capture");
-        return .{ .failed = "unavailable" };
+        _ = arena;
+        const sc = self.castFor(.screen_capture) orelse return .{ .failed = self.refused orelse "unavailable" };
+        const connector = self.connectorOf(index) orelse return .{ .failed = gnome_displays.unresponsive };
+        const shot = sc.monitor(index, connector);
+        const f = switch (shot) {
+            .ok => |f| f,
+            else => return .{ .failed = self.shotFailed(sc, shot) },
+        };
+        return .{ .frame = .{ .pixels = f.pixels, .width = f.width, .height = f.height, .stride = f.stride, .fresh = f.fresh } };
     }
 
+    /// What changed on display `index` since the previous look: the
+    /// regions Mutter's damage metadata named for the frames that came
+    /// since, in global physical pixels (US-096); a still screen sends no
+    /// frame. `area` is the core's; the regions are the whole display's.
     pub fn changes(self: *Linux, index: usize, arena: std.mem.Allocator, area: ?display.Rect) display.CaptureResult {
-        _ = .{ index, arena, area };
-        if (self.screenLocked()) {
-            self.refused = locked_text;
-            return .{ .failed = locked_text };
-        }
-        self.gap("changes");
-        return .{ .failed = "unavailable" };
+        _ = area;
+        const sc = self.castFor(.screen_capture) orelse return .{ .failed = self.refused orelse "unavailable" };
+        const connector = self.connectorOf(index) orelse return .{ .failed = gnome_displays.unresponsive };
+        const list = self.displays();
+        if (index >= list.len or index >= self.look_damage.len) return .{ .failed = gnome_displays.unresponsive };
+        const shot = sc.look(index, connector);
+        const f = switch (shot) {
+            .ok => |f| f,
+            else => return .{ .failed = self.shotFailed(sc, shot) },
+        };
+        const origin = list[index].rect;
+        const d = sc.damageSince(index, self.look_damage[index], &self.damage_scratch) orelse return .{ .failed = self.shotFailed(sc, .ended) };
+        self.look_damage[index] = d.seq;
+        const dirty: []const display.Rect = if (d.whole)
+            arena.dupe(display.Rect, &.{origin}) catch &.{}
+        else blk: {
+            const out = arena.alloc(display.Rect, d.regions.len) catch break :blk &.{origin};
+            for (d.regions, out) |r, *o| o.* = .{ .x = origin.x + r.x, .y = origin.y + r.y, .w = r.w, .h = r.h };
+            break :blk out;
+        };
+        return .{ .frame = .{ .pixels = f.pixels, .width = f.width, .height = f.height, .stride = f.stride, .fresh = f.fresh or dirty.len > 0, .dirty = dirty } };
     }
 
+    /// One window as ScreenCast's RecordWindow gives it (US-097): its own
+    /// pixels, whatever covers it, at its physical size. Mutter's image of
+    /// a minimized window is wrong (audit 4.1): it is refused first.
     pub fn captureWindow(self: *Linux, handle: u64) display.WindowCapture {
         if (!self.known(handle)) return .closed;
-        if (self.screenLocked()) {
-            self.refused = locked_text;
-            return .failed;
+        const sc = self.castFor(.window_capture) orelse return .failed;
+        const s = self.findWindow(self.scratch(), handle, .window_list) orelse return if (self.gapped()) .failed else .closed;
+        if (s.w.minimized) return .minimized;
+        const shot = sc.window(s.w.id);
+        const f = switch (shot) {
+            .ok => |f| f,
+            .ended => return if (self.windowGone(s.w.id)) .closed else blk: {
+                _ = self.shotFailed(sc, shot);
+                break :blk .failed;
+            },
+            else => {
+                _ = self.shotFailed(sc, shot);
+                return .failed;
+            },
+        };
+        const frame = self.windowFrame(f, s.w, s.rect) orelse return .failed;
+        return .{ .ok = .{ .frame = frame, .rect = s.rect } };
+    }
+
+    /// Which of the two scales the window's image is at: the one whose
+    /// width lands nearest the image's extent on the row through the
+    /// frame's middle (the last pixel whose alpha is not zero).
+    fn imageScale(f: screencast.Frame, crop: screencast.Region, w: shell.Window, a: f64, b: f64) f64 {
+        if (@abs(a - b) < 0.01) return a;
+        const bw: f64 = @floatFromInt(w.buffer.w);
+        const lo = @min(a, b);
+        const mid: f64 = @as(f64, @floatFromInt(w.frame.y - w.buffer.y)) + @as(f64, @floatFromInt(w.frame.h)) / 2;
+        // A frame above its buffer has no row of its own to read there.
+        if (mid < 0) return a;
+        const y: usize = @intCast(crop.y + @as(i32, @intFromFloat(mid * lo)));
+        if (y >= f.height) return a;
+        const row = f.pixels[y * f.stride ..];
+        const end: usize = @min(f.width, @as(usize, @intCast(crop.x)) + @as(usize, @intFromFloat(@ceil(bw * @max(a, b)))) + 2);
+        var x = end;
+        while (x > 0) : (x -= 1) if (row[(x - 1) * 4 + 3] != 0) break;
+        const extent: f64 = @floatFromInt(@as(i64, @intCast(x)) - crop.x);
+        return if (@abs(extent - bw * a) <= @abs(extent - bw * b)) a else b;
+    }
+
+    /// A window stream's image cropped to the window's frame, at the frame's
+    /// physical size. Mutter sizes a window stream for the largest the
+    /// window may grow and writes the window's image at the top-left
+    /// corner, zeros (alpha included) beyond it. The frame lies in that
+    /// image at the buffer-relative offset of `frame`, times the image's
+    /// scale, which is one of two: a single-surface window is its texture
+    /// copied as it is (the `SPA_META_VideoCrop` size, client-side shadows
+    /// included), any other is painted off screen at the actor's resource
+    /// scale, the display's scale rounded up, while the crop still gives the
+    /// texture's size (Mutter 51.1, `meta_window_actor_paint_to_bitmap`). The
+    /// image's extent tells which. An image at another scale than the
+    /// frame's is resampled, nearest pixel.
+    fn windowFrame(self: *Linux, f: screencast.Frame, w: shell.Window, rect: display.Rect) ?display.Frame {
+        if (rect.w <= 0 or rect.h <= 0 or f.width == 0 or f.height == 0 or w.buffer.w <= 0 or w.buffer.h <= 0 or w.frame.w <= 0) return null;
+        const crop: screencast.Region = f.crop orelse .{ .x = 0, .y = 0, .w = @intCast(f.width), .h = @intCast(f.height) };
+        if (crop.x < 0 or crop.y < 0 or crop.w <= 0 or crop.h <= 0) return null;
+        const bw: f64 = @floatFromInt(w.buffer.w);
+        const texture_scale = @as(f64, @floatFromInt(crop.w)) / bw;
+        const resource_scale = @ceil(@as(f64, @floatFromInt(rect.w)) / @as(f64, @floatFromInt(w.frame.w)) - 0.01);
+        const k = imageScale(f, crop, w, texture_scale, resource_scale);
+        const kx = k;
+        const ky = k;
+        const sx0: u32 = @intCast(crop.x + @as(i32, @intFromFloat(@max(0, @round(@as(f64, @floatFromInt(w.frame.x - w.buffer.x)) * kx)))));
+        const sy0: u32 = @intCast(crop.y + @as(i32, @intFromFloat(@max(0, @round(@as(f64, @floatFromInt(w.frame.y - w.buffer.y)) * ky)))));
+        if (sx0 >= f.width or sy0 >= f.height) return null;
+        const sw: u32 = @min(f.width - sx0, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(w.frame.w)) * kx))));
+        const sh: u32 = @min(f.height - sy0, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(w.frame.h)) * ky))));
+        if (sw == 0 or sh == 0) return null;
+        const dw: u32 = @intCast(rect.w);
+        const dh: u32 = @intCast(rect.h);
+        const base = @as(usize, sy0) * f.stride + @as(usize, sx0) * 4;
+        // The buffer's scale is its display's: the frame as it is.
+        if (sw == dw and sh == dh) return .{ .pixels = f.pixels[base..], .width = dw, .height = dh, .stride = f.stride };
+        self.window_pixels.resize(self.gpa, @as(usize, dw) * dh * 4) catch return null;
+        const out = self.window_pixels.items;
+        for (0..dh) |y| {
+            const sy = @min(sh - 1, @as(u32, @intCast(y * sh / dh)));
+            const row = f.pixels[base + sy * f.stride ..];
+            for (0..dw) |x| {
+                const sx = @min(sw - 1, @as(u32, @intCast(x * sw / dw)));
+                out[(y * dw + x) * 4 ..][0..4].* = row[sx * 4 ..][0..4].*;
+            }
         }
-        self.gap("captureWindow");
-        return .failed;
+        return .{ .pixels = out, .width = dw, .height = dh, .stride = @as(usize, dw) * 4 };
     }
 
     /// The password fields of `window`, else of the focused window
@@ -717,6 +949,9 @@ pub const Linux = struct {
         self.secrets = &.{};
         self.scan = .failed;
         const a = self.scan_arena.allocator();
+        // Without the extension no window is known (reduced mode, PRD edge
+        // case 3): the scan fails, which refuses a window's image only.
+        if (window == null and !self.caps.has(.window_list)) return;
         const ax = self.accessOf() orelse return;
         const target = if (window) |h| self.winOf(a, h) else self.focusedWin(a);
         const w = target orelse {
@@ -837,6 +1072,9 @@ pub const Linux = struct {
     }
 
     pub fn visibleWindows(self: *Linux, arena: std.mem.Allocator) error{OutOfMemory}![]const display.VisibleWindow {
+        // The policy's deny rectangles in reduced mode (PRD edge case 3): no
+        // window is known, and a screenshot still goes out (US-097).
+        if (!self.caps.has(.window_list)) return &.{};
         const seen = self.readWindows(arena, .window_list) orelse return &.{};
         var out: std.ArrayList(display.VisibleWindow) = .empty;
         for (seen) |s| if (gnome.shown(s.w)) try out.append(arena, .{ .handle = s.handle, .pid = s.w.pid, .rect = s.rect, .solid = true });
@@ -882,14 +1120,55 @@ pub const Linux = struct {
         return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(ids.items));
     }
 
-    /// The change counter of the window's application (US-088): the
-    /// AT-SPI events it sent since the server registered for them.
+    /// The change counter of `window`: its application's AT-SPI events
+    /// (US-088), plus, while its display's ScreenCast stream is open, the
+    /// frames whose damage touches its frame (US-096). The screen tells of
+    /// what accessibility never reports: a canvas, a video, a game.
     pub fn windowEvents(self: *Linux, window: u64) ?u64 {
+        const events = self.atspiEvents(window);
+        const damage = self.damageOver(window) orelse return events;
+        return (events orelse 0) +% damage *% 0x9E3779B97F4A7C15;
+    }
+
+    fn atspiEvents(self: *Linux, window: u64) ?u64 {
         const ax = self.accessOf() orelse return null;
         if (ax.linkedCounter(window)) |n| return n;
         const a = self.scratch();
         const w = self.winOf(a, window) orelse return null;
         return ax.counter(a, w.win);
+    }
+
+    const WindowDamage = struct { handle: u64 = 0, display: usize = 0, seen: u64 = 0, count: u64 = 0, used_ns: u64 = 0 };
+
+    /// Frames whose damage touched `window` since it was first watched;
+    /// null when no stream watches its display.
+    fn damageOver(self: *Linux, window: u64) ?u64 {
+        const sc = self.cast orelse return null;
+        if (self.screenLocked() or self.share_stopped) return null;
+        const rect = self.windowRect(window) orelse return null;
+        const list = self.displays();
+        const index = display.displayAt(list, rect.x + @divTrunc(rect.w, 2), rect.y + @divTrunc(rect.h, 2)) orelse return null;
+        if (!sc.watching(index)) return null;
+        const slot = blk: {
+            var oldest = &self.window_damage[0];
+            for (&self.window_damage) |*d| {
+                if (d.handle == window and d.display == index) break :blk d;
+                if (d.used_ns < oldest.used_ns) oldest = d;
+            }
+            // First watched now: only what comes from here counts.
+            oldest.* = .{ .handle = window, .display = index, .seen = (sc.damageSince(index, std.math.maxInt(u64), &.{}) orelse return null).seq };
+            break :blk oldest;
+        };
+        slot.used_ns = sock.nowNs();
+        const d = sc.damageSince(index, slot.seen, &self.damage_scratch) orelse return null;
+        slot.seen = d.seq;
+        const origin = list[index].rect;
+        const touched = d.whole or for (d.regions) |r| {
+            const g: display.Rect = .{ .x = origin.x + r.x, .y = origin.y + r.y, .w = r.w, .h = r.h };
+            if (g.intersects(rect)) break true;
+        } else false;
+        if (touched) slot.count += 1;
+        return slot.count;
     }
 
     /// AT-SPI events reach every listener of the bus: nothing to learn
@@ -991,7 +1270,9 @@ pub const Linux = struct {
     /// The executable, the application id of the cgroup and the Flatpak
     /// id of the process, for the policy (US-070, D8).
     pub fn processNames(self: *Linux, arena: std.mem.Allocator, pid: u32) []const []const u8 {
-        return proc.names(arena, self.io, pid);
+        // US-099: started by the launcher without a scope, the process
+        // sits in its cgroup; its executable alone names it.
+        return proc.namesOf(arena, self.io, pid, !launch.launchedUnscoped(pid));
     }
 
     pub fn appPid(self: *Linux, handle: u64) ?u32 {
@@ -1193,67 +1474,153 @@ pub const Linux = struct {
 
     // ---------------------------------------------------------------- applications
 
+    const entries_of = @import("linux/common/desktop.zig");
+    const mime = @import("linux/common/mime.zig");
+    const launch = @import("linux/common/launch.zig");
+
+    /// US-099: the launcher process, which `main` creates at start, before
+    /// any thread and before the seccomp filter of US-119 (P10, T9).
+    pub const startLauncher = launch.start;
+
+    const no_environment = "Linux : environnement de session inconnu, catalogue des applications illisible. Aucune action exécutée.";
+    const out_of_memory = "Mémoire insuffisante : réessaie.";
+
+    /// The desktop entries of the session, each listed one an application
+    /// (US-099): its name in the session's language, its desktop file id
+    /// without `.desktop`, and the executable the policy will see.
     pub fn appCatalog(self: *Linux, arena: std.mem.Allocator, cancel: *const std.atomic.Value(bool)) apps.CatalogResult {
-        _ = .{ arena, cancel };
-        self.gap("appCatalog");
-        return .{ .err = "unavailable" };
+        _ = cancel;
+        const env = self.session orelse return .{ .err = no_environment };
+        const entries = entries_of.enumerate(arena, env) catch return .{ .err = out_of_memory };
+        const desktops = entries_of.currentDesktops(arena, env);
+        var out: std.ArrayList(apps.App) = .empty;
+        for (entries) |e| {
+            if (!e.listed(arena, env, desktops)) continue;
+            out.append(arena, .{
+                .name = if (e.name.len > 0) e.name else e.appId(),
+                .aumid = e.appId(),
+                .packaged = false,
+                .exe = entries_of.programName(arena, env, e),
+            }) catch return .{ .err = out_of_memory };
+        }
+        return .{ .ok = out.items };
     }
 
+    fn started(reply: launch.Reply) apps.Launch {
+        return switch (reply) {
+            .launched => |l| .{ .ok = l.pid },
+            .refused => |m| .{ .unavailable = m },
+        };
+    }
+
+    /// Asks the launcher for the entry: its id alone goes (P10). The
+    /// Chromium accessibility flag stays off until US-113; `show` waits
+    /// for the background mode of EP-026.
     pub fn launchApp(self: *Linux, arena: std.mem.Allocator, app: apps.App, show: apps.Show, cancel: *const std.atomic.Value(bool)) apps.Launch {
-        _ = .{ arena, app, show, cancel };
-        self.gap("launchApp");
-        return .{ .unavailable = "unavailable" };
+        _ = .{ self, show, cancel };
+        const id = std.mem.concat(arena, u8, &.{ app.aumid, ".desktop" }) catch return .{ .unavailable = out_of_memory };
+        return started(launch.request(arena, .{ .id = id, .chromium_a11y = false }));
     }
 
     pub fn appExe(self: *Linux, arena: std.mem.Allocator, app: apps.App) ?[]const u8 {
-        _ = .{ arena, app };
-        self.gap("appExe");
-        return null;
+        const env = self.session orelse return null;
+        const entries = entries_of.enumerate(arena, env) catch return null;
+        const id = std.mem.concat(arena, u8, &.{ app.aumid, ".desktop" }) catch return null;
+        return entries_of.programName(arena, env, entries_of.find(entries, id) orelse return null);
     }
 
+    /// Opens a document with its default application (US-124): its type
+    /// and that application read again from the file as it is now, then
+    /// the launcher given the entry's id and the absolute path.
     pub fn openPath(self: *Linux, path: []const u8, show: apps.Show, cancel: *const std.atomic.Value(bool)) apps.Launch {
-        _ = .{ path, show, cancel };
-        self.gap("openPath");
-        return .{ .unavailable = "unavailable" };
+        _ = .{ show, cancel };
+        const env = self.session orelse return .{ .unavailable = no_environment };
+        const arena = self.scratch();
+        const doc = mime.document(arena, env, path);
+        if (doc.kind == .missing) return .{ .unavailable = std.fmt.allocPrint(arena, "Introuvable : {s}. Vérifie le chemin d'un fichier ou d'un dossier existant.", .{path}) catch out_of_memory };
+        if (doc.program) |what| return .{ .unavailable = core.launch.deniedMessage(arena, what) };
+        const app = doc.app orelse return .{ .unavailable = core.launch.noApplication(arena, doc.type) };
+        return started(launch.request(arena, .{ .id = app.id, .args = &.{doc.full} }));
     }
 
+    /// The application that opens files of extension `ext`, by its name
+    /// alone; `pathInfo` reads the file itself, so the core does not ask.
     pub fn defaultApp(self: *Linux, arena: std.mem.Allocator, ext: []const u8) ?[]const u8 {
-        _ = .{ arena, ext };
-        self.gap("defaultApp");
-        return null;
+        const env = self.session orelse return null;
+        const db = mime.Database.load(arena, env) catch return null;
+        const t = db.byName(arena, std.mem.concat(arena, u8, &.{ "x", ext }) catch return null) orelse return null;
+        const entries = entries_of.enumerate(arena, env) catch return null;
+        const e = mime.defaultApp(arena, env, &db, entries, t) orelse return null;
+        return entries_of.programName(arena, env, e) orelse e.appId();
     }
 
+    /// What the path is, read from the file system: its type
+    /// (shared-mime-info), whether it is a program, and the application
+    /// its type opens with (US-124).
     pub fn pathInfo(self: *Linux, arena: std.mem.Allocator, path: []const u8) apps.PathInfo {
-        _ = arena;
-        self.gap("pathInfo");
-        return .{ .kind = .missing, .full = path };
+        const env = self.session orelse return .{ .kind = .missing, .full = path };
+        const doc = mime.document(arena, env, path);
+        return .{
+            .kind = switch (doc.kind) {
+                .file => .file,
+                .directory => .directory,
+                .missing => .missing,
+            },
+            .full = doc.full,
+            .type = if (doc.kind == .missing) null else doc.type,
+            .app = if (doc.app) |e| entries_of.programName(arena, env, e) orelse e.appId() else null,
+            .program = doc.program,
+        };
     }
 
-    /// Every type counts as unsafe until the Linux file types are read.
+    /// Extensions that run whatever the file's type: AppImages,
+    /// self-extracting installers and desktop entries (FR-25).
     pub fn unsafeType(self: *Linux, ext: []const u8) bool {
-        _ = ext;
-        self.gap("unsafeType");
-        return true;
+        _ = self;
+        for ([_][]const u8{ ".appimage", ".run", ".desktop" }) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
+        return false;
     }
 
+    /// No PATHEXT under Linux: the execute bit and the type of the file
+    /// say what runs (`pathInfo`).
     pub fn pathExtensions(self: *Linux, arena: std.mem.Allocator) []const u8 {
-        _ = arena;
-        self.gap("pathExtensions");
+        _ = .{ self, arena };
         return "";
     }
 
     // ---------------------------------------------------------------- clipboard
 
-    pub fn clipboardRead(self: *Linux, arena: std.mem.Allocator, max_chars: usize, cancel: *const std.atomic.Value(bool)) clipboard.Read {
-        _ = .{ arena, max_chars, cancel };
-        self.gap("clipboardRead");
-        return .{ .failed = "unavailable" };
+    /// GNOME's clipboard reader and writer, its thread started at the first
+    /// use (US-098); null with the refusal set.
+    fn clipboardOf(self: *Linux) ?*gnome_clipboard.Clipboard {
+        if (self.screenLocked()) {
+            self.refused = locked_text;
+            return null;
+        }
+        _ = self.desktop(.clipboard) orelse {
+            if (self.refused == null) self.gap("clipboard");
+            return null;
+        };
+        if (self.clip) |cb| return cb;
+        const cb = self.gpa.create(gnome_clipboard.Clipboard) catch return null;
+        cb.* = .init(self.gpa, self.io, self.session.?);
+        self.clip = cb;
+        return cb;
     }
 
+    /// The text of the clipboard's owner through Mutter's SelectionRead,
+    /// 200 ms at most (US-098, A40).
+    pub fn clipboardRead(self: *Linux, arena: std.mem.Allocator, max_chars: usize, cancel: *const std.atomic.Value(bool)) clipboard.Read {
+        const cb = self.clipboardOf() orelse return .{ .failed = self.refused orelse "unavailable" };
+        return cb.read(arena, max_chars, cancel);
+    }
+
+    /// Makes the server's RemoteDesktop session the owner of `text`,
+    /// served to each application that pastes it (US-098).
     pub fn clipboardWrite(self: *Linux, arena: std.mem.Allocator, text: []const u8, cancel: *const std.atomic.Value(bool)) clipboard.Write {
-        _ = .{ arena, text, cancel };
-        self.gap("clipboardWrite");
-        return .{ .failed = "unavailable" };
+        _ = arena;
+        const cb = self.clipboardOf() orelse return .{ .failed = self.refused orelse "unavailable" };
+        return cb.write(text, cancel);
     }
 };
 
@@ -1283,6 +1650,9 @@ test {
     _ = @import("linux/gnome/desktop.zig");
     _ = @import("linux/gnome/setup.zig");
     _ = @import("linux/gnome/input_probe.zig");
+    _ = @import("linux/gnome/capture_probe.zig");
+    _ = screencast;
+    _ = gnome_clipboard;
     if (@import("build_options").test_hooks) _ = @import("linux/gnome/uinput.zig");
     _ = @import("linux/gnome/instrument.zig");
     _ = gnome_input;
@@ -1293,6 +1663,10 @@ test {
     _ = @import("linux/atspi/events.zig");
     _ = @import("linux/atspi/cache.zig");
     _ = atspi;
+    _ = @import("linux/common/desktop.zig");
+    _ = @import("linux/common/mime.zig");
+    _ = @import("linux/common/launch.zig");
+    _ = @import("linux/common/selftest_launch.zig");
 }
 
 test "without libxkbcommon, type and key answer its absence through the dispatcher and send nothing" {
@@ -1339,25 +1713,15 @@ test "without libxkbcommon, a keyboard tool the dispatcher refuses before it run
 test "a keepassxc process started outside any application scope is denied by its executable" {
     const testing = std.testing;
     const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
     // A copy of sleep named keepassxc: /proc/<pid>/exe names the copy.
-    const sleep = std.Io.Dir.cwd().readFileAlloc(io, "/usr/bin/sleep", testing.allocator, .limited(16 << 20)) catch return error.SkipZigTest;
-    defer testing.allocator.free(sleep);
-    try tmp.dir.writeFile(io, .{ .sub_path = "keepassxc", .data = sleep, .flags = .{ .permissions = .executable_file } });
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
-    const exe = try std.fs.path.join(testing.allocator, &.{ dir, "keepassxc" });
-    defer testing.allocator.free(exe);
-    var child = try std.process.spawn(io, .{ .argv = &.{ exe, "5" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
-    defer {
-        child.kill(io);
-    }
+    var copy: @import("test_processes").RenamedCopy = undefined;
+    copy.start("/usr/bin/sleep", "keepassxc", &.{"5"}) catch return error.SkipZigTest;
+    defer copy.stop();
     var backend: Linux = .init(testing.allocator, io);
     defer backend.deinit();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const pid: u32 = @intCast(child.id.?);
+    const pid = copy.pid();
     const names = backend.processNames(arena.allocator(), pid);
     try testing.expectEqualStrings("keepassxc", names[0]);
     try testing.expectEqualStrings("keepassxc", backend.processName(arena.allocator(), pid).?);

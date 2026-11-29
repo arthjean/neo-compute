@@ -97,3 +97,8 @@ test "a tool that requires a backend method is listed only where the backend has
     try testing.expectEqual(@as(usize, 1), (comptime registry.available(With, .{needy})).len);
     try testing.expectEqual(@as(usize, 0), (comptime registry.available(Without, .{needy})).len);
 }
+
+test "an application no desktop entry names is answered in the Linux words" {
+    try expectNoWindowsWord(LinuxShape.texts.app_not_found);
+    try testing.expect(std.mem.indexOf(u8, LinuxShape.texts.app_not_found, "{s}") != null);
+}

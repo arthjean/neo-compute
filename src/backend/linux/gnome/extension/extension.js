@@ -685,8 +685,14 @@ export default class NeoComputeExtension extends Extension {
             this._label.text = text;
             const m = Main.layoutManager.primaryMonitor;
             const [, width] = this._label.get_preferred_width(-1);
+            const [, height] = this._label.get_preferred_height(width);
+            // Within the top bar, centered: the monitor's ScreenCast stream
+            // shows every Shell actor, and there the label hides no
+            // window's content (decision 0014, US-096).
+            const bar = Main.panel?.height ?? 0;
+            const top = bar >= height ? Math.floor((bar - height) / 2) : 8;
             if (m)
-                this._label.set_position(m.x + Math.floor((m.width - width) / 2), m.y + 8);
+                this._label.set_position(m.x + Math.floor((m.width - width) / 2), m.y + top);
             Main.layoutManager.uiGroup.set_child_above_sibling(this._label, null);
             this._label.show();
             this._labelOwner = owner;

@@ -56,6 +56,17 @@ pub const PathInfo = struct {
     kind: enum { file, directory, missing, remote },
     /// Absolute form of the path.
     full: []const u8,
+    /// The path's type, when the backend reads it from the file itself
+    /// rather than from its extension (Linux: shared-mime-info, US-124).
+    /// Then `app` and `program` say all: `defaultApp` and `unsafeType` by
+    /// extension are not asked.
+    type: ?[]const u8 = null,
+    /// The application that opens it, as the policy names it; null with a
+    /// `type` when none does.
+    app: ?[]const u8 = null,
+    /// What makes it a program (an execute bit, an executable type), when
+    /// it is one: refused as such (FR-25).
+    program: ?[]const u8 = null,
 };
 
 /// Below this quality no candidate is offered: Jaro-Winkler keeps a

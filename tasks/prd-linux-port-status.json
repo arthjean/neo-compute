@@ -57,10 +57,10 @@
     {
       "id": "EP-025",
       "title": "GNOME : capture, presse-papiers et lancement",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 6,
-      "stories_done": 0
+      "stories_done": 6
     },
     {
       "id": "EP-026",
@@ -545,68 +545,69 @@
       "id": "US-095",
       "title": "Sonde A25 : capture par l'extension",
       "epic": "EP-025",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "S",
       "blocked_by": [
         "US-082"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-096",
-      "title": "Capture d'écran et de fenêtre par l'extension",
+      "title": "Capture GNOME complète par ScreenCast",
       "epic": "EP-025",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "L",
       "blocked_by": [
         "US-085",
         "US-089",
         "US-094",
-        "US-095"
+        "US-095",
+        "US-097"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-097",
       "title": "Repli ScreenCast par libpipewire chargée à l'exécution",
       "epic": "EP-025",
-      "status": "TODO",
-      "priority": "P1",
+      "status": "DONE",
+      "priority": "P0",
       "size": "L",
       "blocked_by": [
         "US-067",
         "US-078",
         "US-095"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-098",
       "title": "Presse-papiers sous GNOME",
       "epic": "EP-025",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
         "US-090"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-099",
       "title": "Catalogue et lancement d'applications",
       "epic": "EP-025",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
@@ -614,23 +615,23 @@
         "US-070",
         "US-081"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-124",
       "title": "Ouverture de documents par leur application par défaut",
       "epic": "EP-025",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "size": "M",
       "blocked_by": [
         "US-099"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-29",
+      "completed_at": "2026-11-29",
+      "reviewed_at": "2026-11-29"
     },
     {
       "id": "US-100",

@@ -375,6 +375,9 @@ pub const Fake = struct {
     opened_len: usize = 0,
     files: []const []const u8 = &.{ "C:\\Users\\arthur\\notes.txt", "C:\\Users\\arthur\\coffre.kdbx", "C:\\Users\\arthur\\script.ps1" },
     folders: []const []const u8 = &.{"C:\\Users\\arthur"},
+    /// Paths whose type the fake reads from the file itself, as the Linux
+    /// backend does (US-124).
+    typed_paths: []const apps.PathInfo = &.{},
     /// 8.3 names and the long paths they resolve to.
     short_names: []const [2][]const u8 = &.{
         .{ "C:\\Users\\arthur\\DEPLOY~1.APP", "C:\\Users\\arthur\\deploy.appref-ms" },
@@ -1319,6 +1322,7 @@ pub const Fake = struct {
         _ = arena;
         self.path_lookups += 1;
         if (std.ascii.startsWithIgnoreCase(path, "Z:")) return .{ .kind = .remote, .full = path };
+        for (self.typed_paths) |p| if (std.mem.eql(u8, p.full, path)) return p;
         for (self.short_names) |s| if (std.ascii.eqlIgnoreCase(s[0], path)) return .{ .kind = .file, .full = s[1] };
         for (self.files) |f| if (std.ascii.eqlIgnoreCase(f, path)) return .{ .kind = .file, .full = f };
         for (self.folders) |f| if (std.ascii.eqlIgnoreCase(f, path)) return .{ .kind = .directory, .full = f };

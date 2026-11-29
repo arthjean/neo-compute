@@ -50,7 +50,7 @@ Every change keeps these product invariants (PRD FR-07 to FR-18):
 | `zig build test -Dtest-filter=<name>` | Core tests on the fake backend, the Linux and Windows texts and their compile-time budgets, compile-time budget errors, module boundaries and OS names out of `src/core/` (`tests/imports_test.zig`), generator failure message, process lifecycle; on Windows also generated bindings, struct layouts and the PE import tables, on Linux the Linux backend's tests (the D-Bus, Wayland and EI byte tests among them), the ELF dynamic section, protogen's failure cases and determinism, and the signal, lock and XDG checks, and the launcher's tests (`tools/linux-session/session_test.zig`), which start headless `gnome` and `sway` sessions, the fixtures and Chrome in them, and create then remove `/tmp/dbus-nc-witness-test` to prove the witness; a family that is not installed is skipped. Omit the filter for the full gate |
 | `zig build cross` | The server of the other OS compiles: from Linux `neo-compute.exe`, `probe.exe` and `probe_c.exe` for x86_64-windows-gnu; from Windows the Linux server for x86_64 and aarch64 at glibc 2.28. Installed under `zig-out/cross/` |
 | `zig build session -- <famille> exec -- <commande>` | Linux: runs a command in a headless session isolated from the real one (`gnome`, `kde`, `sway`, `labwc`; `zig build session -- gnome <arguments de neo-compute>` runs the server there), then stops it. `zig-out/bin/linux-session` gives the exact code (`zig build` turns any failure into 1): the command's own, 2 when the session cannot start, 3 when the witness found a difference in the real session, 77 when a binary of the family is missing. `linux-session start <famille>` prints an id and keeps the session, `exec <id> -- <commande>` runs in it on the caller's standard streams, `stop <id>` ends it; `cycles <famille> <n>` runs n sessions in a row |
-| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2; and the input controls of EP-024 (`mouse`, `mouse-bounds`, `cursor`, `a29`, `mouse-buttons`, `drag`, `hover`, `scroll`, `session-closed`, `keyboard`, `type`, `type-unicode`, `type-toolkits`, `release-*`, `kill-*`, `indicator`, `input-private`, `extension-lost`, then `locked` last), which open a full-screen canvas and the fixture, the Qt fixture (`qt_fixture.py`, PySide6), KWrite on a file in the session's runtime folder and Chrome, open the overview once, start servers of this binary, switch the layout to `fr` and back, disable and enable the extension, and leave the session locked; an absent Qt, KWrite or Chrome is skipped and named |
+| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2; and the input controls of EP-024 (`mouse`, `mouse-bounds`, `cursor`, `a29`, `mouse-buttons`, `drag`, `hover`, `scroll`, `session-closed`, `keyboard`, `type`, `type-unicode`, `type-toolkits`, `release-*`, `kill-*`, `indicator`, `input-private`, `extension-lost`, then `locked` last), which open a full-screen canvas and the fixture, the Qt fixture (`qt_fixture.py`, PySide6), KWrite on a file in the session's runtime folder and Chrome, open the overview once, start servers of this binary, switch the layout to `fr` and back, disable and enable the extension, and leave the session locked; an absent Qt, KWrite or Chrome is skipped and named. EP-025's ScreenCast and clipboard controls (`screencast-reduced` and `screencast-missing` before the extension, then `screencast`, `screencast-window`, `screencast-password`, US-096's `capture-oracle`, `capture-window`, `capture-scale`, `capture-damage`, `ui-marks`, `password-mask-image`, `capture-minimized`, `capture-scan-refused`, `capture-indicator`, `capture-label`, then `clipboard`, `screencast-stopped` before `locked`) open the swatch, marks, decoy, GTK and clip fixtures, set the display scale to 1, 2 and 1.5, light GNOME's screen sharing indicator, show the control label, stop every sharing as its click does, and overwrite the test session's clipboard. Their timings are Debug: the `marks` and `screenshot` budgets hold for a ReleaseFast server in a test session (`zig build -Doptimize=ReleaseFast --prefix <dir>`, then that binary's `setup` and a new Shell, as decision 0014 records) |
 | `zig build bench -- --check bench/baseline-linux.json` | Linux: `transport` and `diff` against their Linux references. A baseline of another OS (`os` key; none means Windows) is refused before any scenario runs, and a scenario of the baseline that does not run fails the gate |
 | `zig build bench -- --check bench/baseline.json` | ReleaseFast p95 and p50 within 110 % of the baseline and under the absolute budgets in `src/core/bench.zig`. A p95 above 110 % still passes under the limit of its own noise (`fence`: Q3 + 1.5 IQR of the p95 of the five baseline passes, `passes_p95_us`), printed when it applies. The taskbar scenarios (`snapshot`, `ui_tree`) are provider-relative: a UIA stage above its reference passes within 110 % of `probe_c ... full` run around the series (decision 0010). `bg-act` and `bg-settle` run the background mode behind the decoy; `bg-settle` is budgeted on its `settle` stage, which every other scenario only reports; `bg-capture` is `screenshot` of a 2560x1440 test window entirely under a decoy larger than the display (US-061, < 60 ms p95) |
 | `zig build run -- selftest` | Capture, mouse, keyboard, UIA and DPI against a window the test creates. `-- selftest --capture gdi` runs it with every capture through the GDI fallback (US-032) and skips the DXGI-only checks |
@@ -276,6 +276,42 @@ cursor by 6 px once. Run them one at a time.
   "\n" and "\t" are not keys: they land raw in a one-line field or
   vanish (Chrome, KWrite). The Shell's own UI (overview, menus) and a
   focus without a text-input field are refused before anything goes out.
+- GNOME capture and clipboard (EP-025, decision 0014). The extension
+  does not capture: GJS reaches pixels only after `composite_to_stream`
+  encodes a PNG (361 ms p95 for 1920x1080, A25 invalidated). `screenshot`
+  and the window captures read Mutter's ScreenCast through libpipewire,
+  loaded with dlopen (`gnome/screencast.zig`, types from the pinned
+  headers through `protogen dlopen-types <in> <out> pw_`: the prefix keeps
+  libc an extern the inline SPA functions call). A stream records one
+  monitor or one window, is read by its node's `object.serial`, and stays
+  open: Mutter sends a frame only on damage, so a capture is the last frame
+  received. A window stream gives the window's own pixels under a cover
+  and makes its client draw; its first frames can be black. It is sized
+  for the largest the window may grow, the window's image at its top-left
+  corner and zeros beyond: `SPA_META_VideoCrop` gives the texture's size,
+  but a window that is not a single surface is painted at the display's
+  scale rounded up (2 at 1.5), so `windowFrame` takes the scale from the
+  image's extent. Mutter 51.1 gives every monitor frame's
+  `SPA_META_VideoDamage` as the whole frame (its `BEFORE_PAINT` watch has
+  no redraw clip): such a frame's regions are its 64 px tiles that differ
+  from the previous frame's, hashed in PipeWire's thread (`diffTiles`);
+  they feed `changes`, and a window's change counter (`windowEvents`)
+  counts those that touch it once a monitor stream watches its display;
+  settling never opens a stream, since that lights the indicator. A change
+  of the monitors closes every monitor stream: a `Closed` within 3 s of a
+  `MonitorsChanged` is not the user's stop. The control label of US-094 is
+  in the monitor stream (Mutter excludes no Shell actor), so it sits inside
+  the top bar, out of the work area. Every session
+  lights the sharing indicator, whose click stops every handle that is not
+  a recording, RemoteDesktop sessions included. The stop is read from the
+  session's `Closed` signal before each tool (`clearGap`): a `pw_stream`
+  reports nothing when its node goes. An end the server did not ask for,
+  outside a lock and for a window still there, pauses as the kill switch
+  does until the physical re-arm. The clipboard is a RemoteDesktop
+  session of its own whose thread serves every paste of the text it owns
+  (`gnome/clipboard.zig`); Mutter refuses to read a session's own
+  selection, and its `SelectionOwnerChanged` sends `mime-types` as `(as)`,
+  a tuple.
 - AT-SPI (EP-023, `src/backend/linux/atspi/`). `access.zig` owns a
   connection to the accessibility bus (`org.a11y.Bus.GetAddress`) and
   `events.zig` a second one whose thread counts each application's events

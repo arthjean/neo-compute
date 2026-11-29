@@ -7,9 +7,31 @@
 // event is produced.
 
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {inTestSession} from './benchGuard.js';
+
+// The Shell's own screenshot code promisifies these at its start; a second
+// call keeps the first wrapper.
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot_stage_to_content');
+Gio._promisify(Shell.Screenshot, 'composite_to_stream');
+
+// The caller's descriptor at `index` of the message's descriptor list.
+function fdOf(invocation, index) {
+    try {
+        return invocation.get_message().get_unix_fd_list()?.get(index) ?? -1;
+    } catch {
+        return -1;
+    }
+}
+
+function microseconds() {
+    return GLib.get_monotonic_time();
+}
 
 const DENIED = 'org.freedesktop.DBus.Error.AccessDenied';
 
@@ -23,10 +45,12 @@ export class TestHooks {
         this._filters = [];
         this._captured = 0;
         this._counts = null;
+        this._damage = null;
     }
 
     disable() {
         this._stopCounting();
+        this._stopDamage();
         this._impl.unexport();
     }
 
@@ -170,5 +194,133 @@ export class TestHooks {
 
     IndicatorAsync(_params, invocation) {
         this._extension.serveTrusted(invocation, () => new GLib.Variant('(ssbbb(iiii))', this._extension.indicatorState()));
+    }
+
+    // ------------------------------------------------------------ probe A25 (US-095)
+
+    // Writes `texture` (or its `geometry` in texture pixels) raw into `fd`:
+    // the one route from Cogl to bytes that GJS gives, since GJS hands a C
+    // function that fills an array a copy of it (gjs_byte_array_get_bytes),
+    // never the array itself. composite_to_stream reads the texture into a
+    // cairo surface, makes a GdkPixbuf of it, writes that pixbuf as PNG to a
+    // sink, and only then returns the pixbuf, whose bytes go to the fd.
+    async _deliver(fd, texture, geometry, t0) {
+        const t1 = microseconds();
+        const sink = Gio.MemoryOutputStream.new_resizable();
+        const [x, y, w, h] = geometry ?? [0, 0, -1, -1];
+        const pixbuf = await Shell.Screenshot.composite_to_stream(texture, x, y, w, h, 1, null, 0, 0, 1, sink);
+        sink.close(null);
+        const t2 = microseconds();
+        const bytes = pixbuf.read_pixel_bytes();
+        const out = new GioUnix.OutputStream({fd, close_fd: true});
+        const size = bytes.get_size();
+        let done = 0;
+        while (done < size) {
+            const n = out.write_bytes(done === 0 ? bytes : GLib.Bytes.new_from_bytes(bytes, done, size - done), null);
+            if (n <= 0)
+                throw new Error('short write');
+            done += n;
+        }
+        out.close(null);
+        const t3 = microseconds();
+        return new GLib.Variant('(uuuutttt)', [pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_rowstride(),
+            pixbuf.get_n_channels(), t1 - t0, t2 - t1, t3 - t2, sink.get_data_size()]);
+    }
+
+    // The whole stage, as the Shell's screenshot key takes it.
+    CaptureScreenAsync([index], invocation) {
+        const fd = fdOf(invocation, index);
+        this._extension.serveTrusted(invocation, async () => {
+            if (fd < 0)
+                throw new Error('no descriptor');
+            const t0 = microseconds();
+            const [content] = await new Shell.Screenshot().screenshot_stage_to_content();
+            return this._deliver(fd, content.get_texture(), null, t0);
+        });
+    }
+
+    // One window's actor painted offscreen (the screenshot-window key's
+    // route), cropped to its frame: what covers it is not painted.
+    CaptureWindowAsync([index, id], invocation) {
+        const fd = fdOf(invocation, index);
+        this._extension.serveTrusted(invocation, () => {
+            if (fd < 0)
+                throw new Error('no descriptor');
+            const t0 = microseconds();
+            const w = this._extension._find(id);
+            const actor = w?.get_compositor_private();
+            if (!actor)
+                throw new Error('no such window');
+            const content = actor.paint_to_content(null);
+            if (!content)
+                throw new Error('the actor painted nothing');
+            const f = w.get_frame_rect();
+            const b = w.get_buffer_rect();
+            const s = actor.get_resource_scale();
+            const geometry = [Math.round((f.x - b.x) * s), Math.round((f.y - b.y) * s), Math.round(f.width * s), Math.round(f.height * s)];
+            return this._deliver(fd, content.get_texture(), geometry, t0);
+        });
+    }
+
+    // Whether Cogl's get_data reaches a Uint8Array GJS passes: the direct
+    // route to the pixels, measured rather than read in GJS's source.
+    GetDataReachesAsync(_params, invocation) {
+        this._extension.serveTrusted(invocation, async () => {
+            const [content] = await new Shell.Screenshot().screenshot_stage_to_content();
+            const texture = content.get_texture();
+            const stride = texture.get_width() * 4;
+            const buf = new Uint8Array(stride * texture.get_height());
+            const n = texture.get_data(Cogl.PixelFormat.BGRA_8888_PRE, stride, buf);
+            return new GLib.Variant('(ib)', [n, buf.some(v => v !== 0)]);
+        });
+    }
+
+    _stopDamage() {
+        if (this._damage?.actor && this._damage.id)
+            this._damage.actor.disconnect(this._damage.id);
+        this._damage = null;
+    }
+
+    // Counts the damage Mutter signals on one window's actor from now on;
+    // id 0 stops.
+    WatchDamageAsync([id], invocation) {
+        this._extension.serveTrusted(invocation, () => {
+            this._stopDamage();
+            if (id !== 0) {
+                const actor = this._extension._find(id)?.get_compositor_private();
+                if (!actor)
+                    throw new Error('no such window');
+                const watch = {actor, id: 0, count: 0};
+                watch.id = actor.connect('damaged', () => watch.count++);
+                this._damage = watch;
+            }
+            return new GLib.Variant('()', []);
+        });
+    }
+
+    DamageCountAsync(_params, invocation) {
+        this._extension.serveTrusted(invocation, () => new GLib.Variant('(u)', [this._damage?.count ?? 0]));
+    }
+
+    // ------------------------------------------------------------ screen sharing (US-097, D11)
+
+    // GNOME's screen sharing indicator: whether it shows, and the
+    // ScreenCast handles it would stop.
+    SharingIndicatorAsync(_params, invocation) {
+        this._extension.serveTrusted(invocation, () => {
+            const indicator = Main.panel.statusArea['screenSharing'];
+            return new GLib.Variant('(bu)', [indicator?.visible ?? false, indicator?._handles?.size ?? 0]);
+        });
+    }
+
+    // What a click on that indicator does: every sharing handle stops.
+    StopSharingAsync(_params, invocation) {
+        this._simulated(invocation, () => {
+            const indicator = Main.panel.statusArea['screenSharing'];
+            if (!indicator)
+                throw new Error('no screen sharing indicator');
+            indicator._stopSharing();
+            return new GLib.Variant('()', []);
+        });
     }
 }

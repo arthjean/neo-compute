@@ -9,6 +9,7 @@
 | 1.2 | 2026-11-20 | Arthur Jean | Toute preuve sous Windows (gates de l'hôte Windows, `selftest`, `selftest --background`, bench Windows, dry run des évals Windows) sort des stories et passe dans l'epic final EP-033 (US-126 à US-128) : le portage s'itère et se certifie sous Linux sans redémarrer sous Windows |
 | 1.1 | 2026-11-20 | Arthur Jean | P1, P3, P9, P10 et P12 tranchés (décision 0014, « Amendement du PRD Linux ») : pause à la perte de l'extension (US-094) ; evdev limité aux périphériques de pointeur et réarmement par un clic physique sur le libellé sous wlroots (US-121, US-125) ; filtre seccomp étendu à `execve`, `ptrace` et `process_vm_*` (US-119) ; lanceur qui ne reçoit qu'un identifiant `.desktop` (US-099) ; crochets de test absents des builds de release (`-Dtest-hooks`, US-083, US-120) |
 | 1.3 | 2026-11-22 | Arthur Jean | D9 amendé (décision 0014, « Amendement du 2026-11-22 ») : le texte hors disposition passe en entier par la méthode de saisie de GNOME Shell (A26 bis), plus par Ctrl+Maj+U ni par le presse-papiers ; US-092 réécrite et libérée de US-098. Le critère « libellé absent des captures » de US-094 passe à US-096 (contrôle `capture-no-label`) |
+| 1.4 | 2026-11-29 | Arthur Jean | D10 et D11 amendés (décision 0014, « Amendement du 2026-11-29 ») : A25 infirmée, ScreenCast est la voie de capture sous GNOME ; US-096 réécrite en « capture GNOME complète par ScreenCast » (indicateur de partage allumé voulu, `capture-indicator` ; libellé de US-094 mesuré dans les images, `capture-label` ; régions modifiées pour `changes`, de Mutter ou par tuiles ; oracle par l'extension) ; Definition of Done d'EP-025 ajustée |
 
 ## Problem Statement
 
@@ -93,8 +94,8 @@ Ces points ne sont pas tranchés par les décisions D1 à D14. Ils touchent la s
 
 | Livraison | Contenu | Points |
 |---|---|---|
-| 1 : GNOME au premier plan | EP-019 à EP-025 sauf US-097, plus US-119 | 101 |
-| 2 : arrière-plan et mesures GNOME | EP-026, EP-029, EP-030, EP-031, US-097, US-120 | 42 |
+| 1 : GNOME au premier plan | EP-019 à EP-025, plus US-119 (US-097 y passe, A25 infirmée) | 106 |
+| 2 : arrière-plan et mesures GNOME | EP-026, EP-029, EP-030, EP-031, US-120 | 37 |
 | 3 : KDE et wlroots | EP-027, EP-028 | 33 |
 | 4 : validation Windows | EP-033 | 8 |
 
@@ -772,7 +773,7 @@ Sous GNOME, piloter la vraie souris et le vrai clavier par le canal EI de Remote
 - [ ] Étant donné un mouvement physique de 8 px pendant une action, alors l'action continue et le serveur ne passe pas en pause.
 - [ ] Le raccourci de réarmement est pris par l'extension sans écrire aucun réglage (FR-54). Seul un appui d'un périphérique physique lève la pause (FR-12), et un appui injecté est ignoré (contrôle `kill-pause`, avec `SimulatePhysical` de US-083). Mécanisme : 0014, amendement du 2026-11-24.
 - [ ] Le libellé est un `St.Label` posé dans `uiGroup`, avec `reactive: false` et `can_focus: false`. Il montre les états « en action » et « en pause », et un clic sur lui atteint la fenêtre dessous (contrôle `indicator`).
-- Le critère « libellé absent de toute image rendue par `screenshot` et `zoom` » est passé à US-096, qui livre la capture (contrôle `capture-no-label`, décision 0014 du 2026-11-22).
+- Le critère « libellé absent de toute image rendue par `screenshot` et `zoom` » est passé à US-096, qui livre la capture (décision 0014 du 2026-11-22). Mesuré, il ne tient pas sous ScreenCast : le libellé reste dans les images, hors de la zone de travail (contrôle `capture-label`, décision 0014 du 2026-11-29).
 - [ ] Étant donné `org.gnome.ScreenSaver.GetActive` à `true`, alors les outils d'entrée et de capture répondent avec le message existant de session inactive. Aucune entrée n'est envoyée, car l'entrée injectée atteindrait l'invite de déverrouillage (audit 4.1, contrôle `locked`).
 - [ ] Étant donné un verrouillage pendant `hold_key`, alors les entrées sont relâchées en moins de 50 ms.
 - [ ] Le serveur n'appelle jamais `org.gnome.ScreenSaver.SetActive` : la liste de refus de US-077 le prouve, car l'appel déverrouille sans mot de passe (audit 4.1).
@@ -784,9 +785,9 @@ Sous GNOME, piloter la vraie souris et le vrai clavier par le canal EI de Remote
 
 ### EP-025: GNOME : capture, presse-papiers et lancement
 
-Donner à GNOME `screenshot`, `zoom`, `ui_tree marks`, `clipboard` et `app_launch` avec masquage des mots de passe, presse-papiers sans fuite et lancement sans shell (chantier L7). Livraison 1, sauf US-097 en livraison 2.
+Donner à GNOME `screenshot`, `zoom`, `ui_tree marks`, `clipboard` et `app_launch` avec masquage des mots de passe, presse-papiers sans fuite et lancement sans shell (chantier L7). Livraison 1, US-097 comprise depuis A25 infirmée.
 
-**Definition of Done:** Dans la session `gnome`, les contrôles `capture-window`, `capture-scale`, `capture-covered`, `capture-no-indicator`, `capture-no-label`, `password-mask-image`, `ui-marks`, `clipboard`, `apps-catalog`, `app-launch` et `open-path` sont `ok`. `screenshot` tient le budget de 30 ms p95, et les verdicts de A25 et A40 sont consignés dans 0014.
+**Definition of Done:** Dans la session `gnome`, les contrôles `screencast`, `screencast-window`, `capture-oracle`, `capture-window`, `capture-scale`, `capture-damage`, `capture-indicator`, `capture-label`, `password-mask-image`, `ui-marks`, `capture-minimized`, `capture-scan-refused`, `clipboard`, `apps-catalog`, `app-launch` et `open-path` sont `ok`. En ReleaseFast, `screenshot` tient le budget de 30 ms p95 et `ui_tree marks` celui de `marks`, et les verdicts de A25 et A40 sont consignés dans 0014.
 
 #### US-095: Sonde A25 : capture par l'extension
 **Description:** En tant qu'Arthur, je veux mesurer si l'extension capture l'écran et une fenêtre recouverte dans les budgets afin de choisir la voie de capture sur une mesure (D10).
@@ -803,31 +804,30 @@ Donner à GNOME `screenshot`, `zoom`, `ui_tree marks`, `clipboard` et `app_launc
 - [ ] Le verdict de A25 est consigné dans 0014 : validé si la capture d'écran tient 30 ms au p95, si la fenêtre recouverte rend ses propres pixels, et si le signal de dommage existe.
 - [ ] Étant donné A25 infirmée, alors US-096 passe `BLOCKED` avec la raison, US-097 devient P0 et passe en livraison 1, et le rapport le signale en tête.
 
-#### US-096: Capture d'écran et de fenêtre par l'extension
-**Description:** En tant que Claude Code, je veux `screenshot`, `zoom` et `ui_tree marks` sous GNOME, sur l'écran ou sur une fenêtre recouverte, sans allumer l'indicateur de partage d'écran.
+#### US-096: Capture GNOME complète par ScreenCast
+**Description:** En tant que Claude Code, je veux `screenshot`, `zoom` et `ui_tree marks` sous GNOME, sur l'écran ou sur une fenêtre recouverte, à la bonne géométrie à toute échelle, avec des régions modifiées pour la stabilisation, afin de voir sous GNOME ce que je vois sous Windows. Réécrite le 2026-11-29 après A25 infirmée (décision 0014, « Amendement du 2026-11-29 ») : la capture passe par ScreenCast (US-097), et l'indicateur de partage d'écran allumé est voulu (D11).
 
 **Priority:** P0
 **Size:** L (5 pts)
-**Dependencies:** Blocked by US-095, US-089, US-085, US-094
+**Dependencies:** Blocked by US-095, US-097, US-089, US-085, US-094
 
 **Acceptance Criteria:**
-- [ ] `capture` rend l'image d'un écran par l'extension, et `captureWindow` celle d'une fenêtre, recouverte comprise. Les pixels BGRA passent par un memfd, puis par le réducteur et l'encodeur existants.
-- [ ] Le contrôle `capture-window` vérifie que, dans l'image d'une fixture en vue, chaque contrôle se trouve à ≤ 1 px du rectangle que la fixture a écrit.
-- [ ] Le contrôle `capture-scale` passe l'écran à l'échelle 2 puis 1,5 (US-085). La largeur de l'image brute vaut alors la largeur logique multipliée par l'échelle, et chaque contrôle de la fixture reste à ≤ 1 px de son rectangle converti en coordonnées de capture.
-- [ ] Le contrôle `ui-marks` vérifie que `ui_tree marks` dessine les identifiants sur l'image de la fixture et coûte moins de 8 ms au-delà de `screenshot` au p95 (budget `marks`).
-- [ ] `screenshot` d'un écran 1920x1080 tient 30 ms au p95, et `capture` 8 ms au p95 (budgets de `src/core/bench.zig`).
-- [ ] `changes` rend vrai quand l'extension a signalé un dommage depuis l'appel précédent. La stabilisation des modes `a11y` et `vision` s'en sert.
-- [ ] `screenshot` avec `window` d'une fenêtre entièrement recouverte montre la fenêtre et non ce qui la couvre (contrôle `capture-covered`).
-- [ ] Les champs mot de passe de la fenêtre capturée sont noirs dans `screenshot` et dans un `zoom` sur eux (contrôle `password-mask-image`).
-- [ ] L'extension rend la visibilité de l'indicateur de partage d'écran du panneau. Le contrôle `capture-no-indicator` la lit fausse pendant et après 20 captures par l'extension.
-- [ ] Le libellé de US-094 est absent de toute image rendue par `screenshot` et `zoom`, en action comme en pause : le contrôle `capture-no-label` compare 20 captures de l'écran où il est affiché avec les pixels sous son rectangle sans lui (critère venu de US-094, décision 0014 du 2026-11-22).
-- [ ] Étant donné une fenêtre minimisée, alors `screenshot` avec `window` répond « Fenêtre minimisée : restaure-la avec window_set (state normal). » sans image.
-- [ ] Étant donné un balayage des mots de passe qui échoue, alors l'image de la fenêtre est refusée (FR-42).
+- [ ] Le contrôle `capture-oracle` compare, aux échelles 1, 2 et 1,5, l'image brute du flux de l'écran à celle que le Shell rend de sa scène (crochet de test `CaptureScreen` de l'extension, par memfd) : même taille, et au plus 0,5 % des pixels à plus de 8 d'écart sur un canal.
+- [ ] Le contrôle `capture-window` vérifie que, dans l'image de l'écran et dans celle de la fenêtre de la fixture des repères, chaque repère se trouve à ≤ 1 px du rectangle que la fixture a écrit.
+- [ ] Le contrôle `capture-scale` passe l'écran à l'échelle 2 puis 1,5 (US-085). La largeur de l'image brute de l'écran vaut alors la largeur logique multipliée par l'échelle, celle de la fenêtre la largeur logique de son cadre multipliée par l'échelle, et chaque repère reste à ≤ 1 px de son rectangle converti en coordonnées de capture.
+- [ ] Le contrôle `ui-marks` vérifie que `ui_tree marks` dessine les identifiants sur l'image de la fenêtre de la fixture. En ReleaseFast, dans une session `gnome`, `ui_tree marks` coûte moins de 8 ms au-delà de `screenshot` et `ui_tree` de la même fenêtre au p95 (budget `marks`), et `screenshot` d'un écran 1920x1080 tient 30 ms au p95 ; les mesures sont consignées dans 0014.
+- [ ] `changes` rend les régions modifiées de chaque image, en pixels physiques : celles que Mutter joint (`SPA_META_VideoDamage`), ou, quand il donne l'image entière (toujours sous Mutter 51.1, mesuré), les tuiles de 64 px qui diffèrent de l'image précédente. Le compteur de changements d'une fenêtre (`windowEvents`) compte les dommages qui la touchent dès qu'un flux regarde son écran, et la stabilisation des modes `a11y` et `vision` s'en sert ; la stabilisation seule n'ouvre aucun flux. Le contrôle `capture-damage` le prouve : sans flux, l'animation du nuancier n'empêche pas une action de se stabiliser ; sous un flux, elle la tient occupée jusqu'à la relecture de l'arbre ; arrêtée, l'action se stabilise ; un changement de couleur donne des régions qui touchent le nuancier sans couvrir l'écran, et le compteur de sa fenêtre avance.
+- [ ] `screenshot` avec `window` d'une fenêtre entièrement recouverte montre la fenêtre et non ce qui la couvre (contrôle `screencast-window`).
+- [ ] Les champs mot de passe de la fenêtre capturée sont noirs dans `screenshot` et dans un `zoom` sur eux (contrôles `screencast-password` et `password-mask-image`).
+- [ ] L'indicateur de partage d'écran du panneau est allumé tant que le serveur a un flux ouvert, et éteint une fois ses flux fermés (contrôle `capture-indicator`, D11).
+- [ ] Le contrôle `capture-label` mesure si le libellé de US-094, en action comme en pause, est dans l'image de l'écran, et vérifie qu'il reste hors de la zone de travail des fenêtres. Le verdict est consigné dans 0014.
+- [ ] Étant donné une fenêtre minimisée, alors `screenshot` avec `window` répond « Fenêtre minimisée : restaure-la avec window_set (state normal) avant la capture. » sans image (contrôle `capture-minimized`).
+- [ ] Étant donné un balayage des mots de passe qui échoue (client arrêté par SIGSTOP), alors l'image de la fenêtre est refusée (FR-42, contrôle `capture-scan-refused`).
 
 #### US-097: Repli ScreenCast par libpipewire chargée à l'exécution
 **Description:** En tant que Claude Code, je veux une capture qui marche sans extension, et qui fait redessiner une fenêtre recouverte, afin de garder `screenshot` en mode réduit.
 
-**Priority:** P1
+**Priority:** P0 (P1 avant A25 infirmée, US-095)
 **Size:** L (5 pts)
 **Dependencies:** Blocked by US-095, US-078, US-067 (P7)
 
@@ -1468,7 +1468,7 @@ Prouver, en une seule session sur la machine de référence démarrée sous Wind
 | 25 | Seconde instance | Deux serveurs sur le même affichage | Actions refusées (FR-14) | Message existant d'instance |
 | 26 | `XDG_RUNTIME_DIR` absent | Serveur lancé hors session graphique | Actions refusées | « XDG_RUNTIME_DIR absent : impossible de garantir une seule instance. Lance neo-compute depuis une session graphique. » |
 | 27 | Compositeur déconnecté | Fin de session Wayland | Requêtes en échec, pas de plantage | « Compositeur Wayland déconnecté : relance la session graphique. » |
-| 28 | Fenêtre minimisée capturée | `screenshot` avec `window` sur une fenêtre minimisée (GNOME) | Pas d'image | « Fenêtre minimisée : restaure-la avec window_set (state normal). » |
+| 28 | Fenêtre minimisée capturée | `screenshot` avec `window` sur une fenêtre minimisée (GNOME) | Pas d'image | « Fenêtre minimisée : restaure-la avec window_set (state normal) avant la capture. » |
 | 29 | Raccourci de pause injecté | `key` avec la combinaison du raccourci de pause (KDE) | Refus, rien n'est envoyé | « Combinaison réservée au raccourci de pause de neo-compute : refusée. » |
 | 30 | Capture d'écran sous labwc avec mot de passe | Fenêtre active avec un champ mot de passe, géométrie inconnue | Capture refusée | « Capture de l'écran refusée sous labwc : la fenêtre active contient un champ mot de passe dont la position est inconnue. Capture la fenêtre avec window. » |
 | 31 | Option de test hors banc | `--physical-input simulated` hors d'un banc (P12), dans un build de test | Démarrage refusé | « --physical-input simulated est réservé aux bancs de test. » |

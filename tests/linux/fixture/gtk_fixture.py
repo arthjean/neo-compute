@@ -8,6 +8,27 @@ real effect of an action rather than the call that asked for it.
   gtk_fixture.py [--fullscreen] [--app-id ID] [--steal-focus-after N]
   gtk_fixture.py --role decoy [--fullscreen] [--app-id ID]
   gtk_fixture.py --role canvas [--fullscreen] [--app-id ID]
+  gtk_fixture.py --role swatch [--size WxH] [--app-id ID]
+  gtk_fixture.py --role clip [--app-id ID]
+  gtk_fixture.py --role marks [--size WxH] [--app-id ID]
+
+The marks role paints solid color rectangles of odd sizes on white, each a
+named control of the layout ("mark:<n>"), so a selftest finds each one in a
+capture and compares it with the rectangle the fixture wrote (US-096).
+
+The clip role owns and reads the clipboard on signals (US-098): SIGUSR1
+copies "nc-clip-<n> é" (n counts the copies), SIGUSR2 copies "nc-secret"
+with the x-kde-passwordManagerHint format a password manager adds,
+SIGWINCH copies 9,000 digits, and SIGHUP reads the clipboard's text,
+logging "copied" or "pasted" with it.
+
+The swatch role paints its whole window one color, red first (probe A25,
+US-095). SIGUSR2 moves to the next color (green, blue, then red again) and
+SIGUSR1 starts or stops an animation that repaints it at every frame; each
+paint logs "drawn" with the color's index, so a probe knows what the
+client last drew. --size sets the window's default size. Its buttons
+"Animer" and "Arrêter" start and stop that animation, and "Rien" only
+logs its click: an action whose effect AT-SPI never reports (US-096).
 
 The canvas role is one drawing area filling the window, which logs its
 pointer motions, clicks and releases in its own coordinates (EP-024).
@@ -96,10 +117,20 @@ class Fixture:
         elif args.role == "canvas":
             self.window.set_title("Canevas neo-compute")
             self.build_canvas()
+        elif args.role == "swatch":
+            self.window.set_title("Nuancier neo-compute")
+            self.build_swatch()
+        elif args.role == "marks":
+            self.window.set_title("Repères neo-compute")
+            self.build_marks()
+        elif args.role == "clip":
+            self.window.set_title("Presse-papiers neo-compute")
+            self.copies = 0
+            self.window.set_child(self.named(Gtk.Label(label="Presse-papiers"), "clip"))
         else:
             self.window.set_title("Fixture neo-compute")
             self.build_main()
-        self.window.set_default_size(1000, 760)
+        self.window.set_default_size(*(args.size or (1000, 760)))
         self.window.connect("notify::is-active", self.on_active)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -150,6 +181,129 @@ class Fixture:
         scroll.connect("scroll", self.on_scroll)
         canvas.add_controller(scroll)
         self.window.set_child(canvas)
+
+    SWATCHES = ((0.9, 0.1, 0.1), (0.1, 0.8, 0.1), (0.1, 0.2, 0.9))
+
+    # Position, size and color of each mark, in the white canvas.
+    MARKS = (
+        ((24, 20), (61, 23), (0.85, 0.0, 0.0)),
+        ((150, 48), (37, 41), (0.0, 0.6, 0.0)),
+        ((300, 30), (83, 17), (0.0, 0.0, 0.85)),
+        ((60, 160), (29, 59), (0.85, 0.0, 0.85)),
+        ((240, 190), (101, 33), (0.0, 0.6, 0.6)),
+        ((420, 120), (45, 45), (0.0, 0.0, 0.0)),
+    )
+
+    def build_marks(self):
+        canvas = Gtk.Fixed()
+        canvas.set_hexpand(True)
+        canvas.set_vexpand(True)
+        white = Gtk.DrawingArea()
+        white.set_draw_func(lambda _a, cr, _w, _h: (cr.set_source_rgb(1, 1, 1), cr.paint()))
+        white.set_hexpand(True)
+        white.set_vexpand(True)
+        overlay = Gtk.Overlay()
+        overlay.set_child(white)
+        overlay.add_overlay(canvas)
+        for i, ((x, y), (w, h), rgb) in enumerate(Fixture.MARKS):
+            area = self.named(Gtk.DrawingArea(), "mark:%d" % i)
+            area.set_content_width(w)
+            area.set_content_height(h)
+            area.set_size_request(w, h)
+            area.set_draw_func(lambda _a, cr, _w, _h, c=rgb: (cr.set_source_rgb(*c), cr.paint()))
+            canvas.put(area, x, y)
+        self.window.set_child(overlay)
+
+    def build_swatch(self):
+        self.swatch = 0
+        self.tick = None
+        self.frames = 0
+        area = self.named(Gtk.DrawingArea(), "swatch")
+        area.set_hexpand(True)
+        area.set_vexpand(True)
+
+        def draw(_a, cr, _w, _h):
+            r, g, b = Fixture.SWATCHES[self.swatch]
+            # The animation steps the shade through 8 levels, 2 apart, so
+            # that each frame changes pixels without leaving the swatch's
+            # color (within 14 of it). Two levels alternating aliased: a
+            # stream that records every other frame saw the same one.
+            shade = (self.frames % 8) * 2 / 255 if self.tick is not None else 0.0
+            cr.set_source_rgb(r - shade, g, b)
+            cr.paint()
+            self.log.write("drawn", swatch=self.swatch, frame=self.frames)
+
+        area.set_draw_func(draw)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for label, on in (("Animer", True), ("Arrêter", False), ("Rien", None)):
+            button = self.named(Gtk.Button(label=label), "button:" + label)
+            button.connect("clicked", self.on_swatch_button, label, on)
+            row.append(button)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(row)
+        box.append(area)
+        self.window.set_child(box)
+
+    def on_swatch_button(self, _button, label, on):
+        self.log.write("clicked", name=label)
+        if on is not None and (self.tick is None) == on:
+            self.toggle_animation()
+
+    def copy(self, secret, long=False):
+        clipboard = self.window.get_clipboard()
+        if long:
+            text = "0123456789" * 900
+            clipboard.set(text)
+        elif secret:
+            text = "nc-secret"
+            providers = [
+                Gdk.ContentProvider.new_for_bytes("text/plain;charset=utf-8", GLib.Bytes.new(text.encode())),
+                Gdk.ContentProvider.new_for_bytes("x-kde-passwordManagerHint", GLib.Bytes.new(b"secret")),
+            ]
+            clipboard.set_content(Gdk.ContentProvider.new_union(providers))
+        else:
+            self.copies += 1
+            text = "nc-clip-%d é" % self.copies
+            clipboard.set(text)
+        self.log.write("copied", text=text[:40], length=len(text), secret=secret)
+        return True
+
+    def paste(self):
+        clipboard = self.window.get_clipboard()
+
+        def done(cb, result):
+            try:
+                text = cb.read_text_finish(result)
+            except GLib.Error as e:
+                self.log.write("pasted", error=e.message)
+                return
+            self.log.write("pasted", text=text, length=len(text or ""))
+
+        clipboard.read_text_async(None, done)
+        return True
+
+    def next_swatch(self):
+        self.swatch = (self.swatch + 1) % len(Fixture.SWATCHES)
+        self.controls["swatch"].queue_draw()
+        self.log.write("swatch", swatch=self.swatch)
+        return True
+
+    def toggle_animation(self):
+        area = self.controls["swatch"]
+        if self.tick is None:
+
+            def step(widget, _clock):
+                self.frames += 1
+                widget.queue_draw()
+                return True
+
+            self.tick = area.add_tick_callback(step)
+            self.log.write("animation", on=True)
+        else:
+            area.remove_tick_callback(self.tick)
+            self.tick = None
+            self.log.write("animation", on=False)
+        return True
 
     def build_main(self):
         grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
@@ -345,6 +499,7 @@ class Args:
         self.fullscreen = False
         self.app_id = "org.neocompute.Fixture"
         self.steal_after = 0
+        self.size = None
         i = 0
         while i < len(argv):
             a = argv[i]
@@ -357,17 +512,27 @@ class Args:
             elif a == "--steal-focus-after" and i + 1 < len(argv):
                 self.steal_after = int(argv[i + 1])
                 i += 1
+            elif a == "--size" and i + 1 < len(argv):
+                w, _, h = argv[i + 1].partition("x")
+                self.size = (int(w), int(h))
+                i += 1
             elif a == "--fullscreen":
                 self.fullscreen = True
             else:
                 raise SystemExit(f"argument inconnu : {a}\n" + __doc__)
             i += 1
-        if self.role not in ("main", "decoy", "canvas"):
-            raise SystemExit("--role attend main, decoy ou canvas")
+        if self.role not in ("main", "decoy", "canvas", "swatch", "clip", "marks"):
+            raise SystemExit("--role attend main, decoy, canvas, swatch, clip ou marks")
         if self.role == "decoy" and self.app_id == "org.neocompute.Fixture":
             self.app_id = "org.neocompute.Decoy"
         if self.role == "canvas" and self.app_id == "org.neocompute.Fixture":
             self.app_id = "org.neocompute.Canvas"
+        if self.role == "swatch" and self.app_id == "org.neocompute.Fixture":
+            self.app_id = "org.neocompute.Swatch"
+        if self.role == "marks" and self.app_id == "org.neocompute.Fixture":
+            self.app_id = "org.neocompute.Marks"
+        if self.role == "clip" and self.app_id == "org.neocompute.Fixture":
+            self.app_id = "org.neocompute.Clip"
 
 
 def on_signal(number, callback):
@@ -402,7 +567,16 @@ def main():
     keep = []
     app.connect("activate", lambda a: keep.append(Fixture(a, args, log)))
     on_signal(15, app.quit)
-    on_signal(10, lambda: close_popovers(keep))
+    if args.role == "swatch":
+        on_signal(10, lambda: all(f.toggle_animation() for f in keep))
+        on_signal(12, lambda: all(f.next_swatch() for f in keep))
+    elif args.role == "clip":
+        on_signal(10, lambda: all(f.copy(False) for f in keep))
+        on_signal(12, lambda: all(f.copy(True) for f in keep))
+        on_signal(1, lambda: all(f.paste() for f in keep))
+        on_signal(28, lambda: all(f.copy(False, True) for f in keep))
+    else:
+        on_signal(10, lambda: close_popovers(keep))
     return app.run([sys.argv[0]])
 
 
