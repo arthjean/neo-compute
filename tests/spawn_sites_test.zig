@@ -2,7 +2,8 @@
 //! server mode neo-compute runs no program itself. No file of src/core/,
 //! and no file of the Linux backend (src/backend/linux.zig and
 //! src/backend/linux/) other than the launcher (`common/launch.zig`), the
-//! wlroots guardian (`wlroots/guardian.zig`) and the selftest and probe
+//! wlroots guardian (`wlroots/guardian.zig`), KDE's EI release guardian
+//! (`kde/eis_guard.zig`) and the selftest and probe
 //! files (`selftest*.zig`, `*_probe.zig`), names `fork`, `vfork`,
 //! `execve`, `execveat`, `posix_spawn`, `std.process.Child` or the std
 //! calls that create one (`spawn`, `run`, `replace`, `execv`), or a raw
@@ -28,7 +29,7 @@ fn ruled(path: []const u8) bool {
     if (!std.mem.startsWith(u8, path, "src/backend/linux/")) return false;
     const base = std.fs.path.basename(path);
     if (std.mem.startsWith(u8, base, "selftest") or std.mem.endsWith(u8, base, "_probe.zig")) return false;
-    for ([_][]const u8{ "src/backend/linux/common/launch.zig", "src/backend/linux/wlroots/guardian.zig" }) |allowed|
+    for ([_][]const u8{ "src/backend/linux/common/launch.zig", "src/backend/linux/wlroots/guardian.zig", "src/backend/linux/kde/eis_guard.zig" }) |allowed|
         if (std.mem.eql(u8, path, allowed)) return false;
     return true;
 }
@@ -89,7 +90,7 @@ fn checkFile(path: []const u8, source: []const u8, out: *Io.Writer) !usize {
                 if (std.mem.startsWith(u8, ident, p)) break true;
             } else false;
             if (hit) {
-                try out.print("{s}:{d}: `{s}` creates a process (P10: only common/launch.zig, wlroots/guardian.zig, selftest*.zig and *_probe.zig may)\n", .{ path, number, ident });
+                try out.print("{s}:{d}: `{s}` creates a process (P10: only common/launch.zig, wlroots/guardian.zig, kde/eis_guard.zig, selftest*.zig and *_probe.zig may)\n", .{ path, number, ident });
                 count += 1;
             }
             i = end;
@@ -101,7 +102,7 @@ fn checkFile(path: []const u8, source: []const u8, out: *Io.Writer) !usize {
                 const after_ok = from >= line.len or !isIdent(line[from]);
                 const before_ok = at == 0 or !isIdent(line[at - 1]);
                 if (!after_ok or !before_ok) continue;
-                try out.print("{s}:{d}: `{s}` creates a process (P10: only common/launch.zig, wlroots/guardian.zig, selftest*.zig and *_probe.zig may)\n", .{ path, number, q });
+                try out.print("{s}:{d}: `{s}` creates a process (P10: only common/launch.zig, wlroots/guardian.zig, kde/eis_guard.zig, selftest*.zig and *_probe.zig may)\n", .{ path, number, q });
                 count += 1;
             }
         }
@@ -149,6 +150,7 @@ test "each process-creating name outside the allowed files is reported with its 
         // anything outside the rule.
         .{ "src/backend/linux/common/launch.zig", "const pid = std.c.fork();\n" },
         .{ "src/backend/linux/wlroots/guardian.zig", "const pid = std.c.fork();\n" },
+        .{ "src/backend/linux/kde/eis_guard.zig", "const pid = std.c.fork();\n" },
         .{ "src/backend/linux/gnome/selftest_x.zig", "var c = try std.process.spawn(io, .{});\n" },
         .{ "src/backend/linux/gnome/input_probe.zig", "var c = try std.process.spawn(io, .{});\n" },
         .{ "src/backend/windows/z.zig", "const pid = fork();\n" },

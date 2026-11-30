@@ -1,7 +1,10 @@
 //! Real mouse and keyboard under GNOME (EP-024, decision 0014 D14): a
 //! Mutter RemoteDesktop session on a connection of its own, its EI context
 //! (`ConnectToEIS`), the absolute pointer and the keyboard, and the XKB
-//! keymap that keyboard publishes.
+//! keymap that keyboard publishes. Under KDE (US-107) the same context
+//! comes from KWin's `org.kde.KWin.EIS.RemoteDesktop.connectToEIS`, with
+//! no session around it, called and relayed by the release guardian
+//! (`kde/eis_guard.zig`).
 //!
 //! The session opens at the first input action and is primed before it
 //! serves: a motion to where the pointer already is (a first click without
@@ -19,6 +22,8 @@
 //! releases whatever is held (measured 2.6/3.0 ms, audit 4.1).
 
 const std = @import("std");
+const subtract = @import("../kde/subtract.zig");
+const eis_guard = @import("../kde/eis_guard.zig");
 const core = @import("core");
 const keys = core.keys;
 const input = core.input;
@@ -57,13 +62,21 @@ pub const Fail = enum {
     /// The action was cancelled, the kill switch tripped or lost its
     /// source, or the screen locked: nothing more goes out.
     halted,
+    /// The keys of the pause shortcut (`reserved`, KDE): never sent.
+    reserved,
 };
 
 /// A key and the modifier keys pressed around it.
 pub const Stroke = struct { key: u32, mods: [6]u32 = undefined, mods_len: usize = 0 };
 
+/// Who gives the EI context.
+pub const Source = enum { mutter, kwin };
+
 pub const Input = struct {
     gpa: Allocator,
+    source: Source = .mutter,
+    /// Why the release guardian gave no stream (US-107), for the refusal.
+    guard_why: []const u8 = "",
     env: *const std.process.Environ.Map,
     /// A copy of the backend's libxkbcommon functions; the backend closes
     /// the library after this input is gone.
@@ -107,6 +120,11 @@ pub const Input = struct {
     cancel: ?*const std.atomic.Value(bool) = null,
     locked: ?*const std.atomic.Value(bool) = null,
     armed: ?*const std.atomic.Value(bool) = null,
+    /// The pause shortcut, whose keys no combination may press (KDE,
+    /// FR-12): its press must always be someone else's.
+    reserved: ?keys.Combo = null,
+    /// Text went through EI's text interface since the last key (KWin).
+    text_sent: bool = false,
 
     pub fn init(gpa: Allocator, io: std.Io, env: *const std.process.Environ.Map, lib: ?xkb.Lib) Input {
         return .{ .gpa = gpa, .io = io, .env = env, .lib = lib };
@@ -186,9 +204,9 @@ pub const Input = struct {
         in.keymap = null;
         in.keymap_src = null;
         if (in.bus) |*b| {
+            var arena: std.heap.ArenaAllocator = .init(in.gpa);
+            defer arena.deinit();
             if (in.session_len > 0) {
-                var arena: std.heap.ArenaAllocator = .init(in.gpa);
-                defer arena.deinit();
                 _ = b.callTyped(arena.allocator(), mutter_rd, in.session(), rds.Stop, .{}, struct {}, 200) catch {};
             }
             b.deinit();
@@ -207,6 +225,7 @@ pub const Input = struct {
         const a = arena.allocator();
         in.bus = dbus.Connection.session(in.gpa, in.env, 1000) catch return false;
         const b = &in.bus.?;
+        if (in.source == .kwin) return in.startKwin(a, b);
         const path = (b.callTyped(a, mutter_rd, "/org/gnome/Mutter/RemoteDesktop", rd.CreateSession, .{}, struct { dbus.ObjectPath }, 1000) catch return false)[0].path;
         if (path.len > in.session_buf.len) return false;
         @memcpy(in.session_buf[0..path.len], path);
@@ -226,6 +245,27 @@ pub const Input = struct {
         x.start(abs) catch return false;
         const kbd = x.waitDevice(.keyboard, sock.deadlineIn(3000)) catch return false;
         x.start(kbd) catch return false;
+        in.opened += 1;
+        return true;
+    }
+
+    /// KWin's context, through the release guardian (`kde/eis_guard.zig`):
+    /// the guardian calls `connectToEIS` and relays, so that KWin never
+    /// sees the caller of a context that holds a modifier go. KWin
+    /// announces the keyboard device once its keymap is ready.
+    fn startKwin(in: *Input, a: Allocator, b: *dbus.Connection) bool {
+        _ = .{ a, b };
+        const fd = eis_guard.open(in.gpa, &in.guard_why) orelse return false;
+        in.ctx = ei.Context.init(in.gpa, fd, &.{ .pointer_absolute, .button, .scroll, .keyboard, .text }) catch {
+            _ = std.os.linux.close(fd);
+            return false;
+        };
+        const x = &in.ctx.?;
+        x.waitReady(sock.deadlineIn(3000)) catch return false;
+        const abs = x.waitDevice(.pointer_absolute, sock.deadlineIn(3000)) catch return false;
+        x.start(abs) catch return false;
+        const kbd = x.waitDevice(.keyboard, sock.deadlineIn(3000)) catch return false;
+        if (kbd != abs) x.start(kbd) catch return false;
         in.opened += 1;
         return true;
     }
@@ -337,6 +377,51 @@ pub const Input = struct {
             if (dist2(m.at, at) < dist2(best, at)) best = m.at;
         }
         return best;
+    }
+
+    /// KDE's subtraction (P2, A41): whether a cursor at `at`, reported at
+    /// `ns`, is more than 8 px from every position injected lately and
+    /// from the last one. A cursor never injected is someone else's.
+    pub fn movedByOther(in: *Input, at: [2]f32, ns: u64) bool {
+        in.lock.lockUncancelable(in.io);
+        defer in.lock.unlock(in.io);
+        const last: ?[2]f32 = if (in.history_len == 0) null else in.history[(in.history_next + in.history.len - 1) % in.history.len].at;
+        const d = subtract.nearest(in.history[0..in.history_len], last, at, ns) orelse return true;
+        return d > subtract.threshold_px;
+    }
+
+    /// One character outside the layout through EI's text interface
+    /// (KWin, A34): KWin commits it to the focused client.
+    pub fn utf8(in: *Input, cp: u21, at: ?[2]f32) input.InputError!void {
+        in.lock.lockUncancelable(in.io);
+        defer in.lock.unlock(in.io);
+        in.fail = .none;
+        if (in.halted()) return in.halt();
+        if (!in.ready(at, true)) return error.InputBlocked;
+        const x = &in.ctx.?;
+        const d = x.deviceWith(.text) orelse {
+            in.fail = .closed;
+            return error.InputBlocked;
+        };
+        if (!d.emulating) x.start(d) catch |e| return in.failed(e);
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(cp, &buf) catch return error.Unmappable;
+        x.text(d, buf[0..n]) catch |e| return in.failed(e);
+        x.frame(d, ei.Context.nowUs()) catch |e| return in.failed(e);
+        in.text_sent = true;
+    }
+
+    /// Before a key that follows text sent through EI's text interface
+    /// (KWin): a round trip, so that KWin has committed that text to the
+    /// client before the key. Without it a full Plasma session delivered a
+    /// space typed between two commits after the second (US-129).
+    pub fn textBarrier(in: *Input) input.InputError!void {
+        in.lock.lockUncancelable(in.io);
+        defer in.lock.unlock(in.io);
+        if (!in.text_sent) return;
+        in.text_sent = false;
+        const x = if (in.ctx) |*ctx| ctx else return;
+        x.roundtrip(sock.deadlineIn(150)) catch |e| return in.failed(e);
     }
 
     /// The last injected position, null before any.
@@ -517,6 +602,14 @@ pub const Input = struct {
             return error.InputBlocked;
         };
         const s = try resolve(km, cmb, in.group());
+        // Compared as keys: `ctrl+alt+N` presses `ctrl+alt+shift+n`.
+        if (action != .release) if (in.reserved) |r| {
+            const rs = resolve(km, r, in.group()) catch null;
+            if (rs != null and sameStroke(s, rs.?)) {
+                in.fail = .reserved;
+                return error.InputBlocked;
+            }
+        };
         in.strokeSend(s, action) catch |e| return in.failed(e);
     }
 
@@ -754,6 +847,14 @@ fn modifierSym(name: []const u8) ?u32 {
 fn plainKey(km: xkb.Keymap, sym: u32, g: u32) ?u32 {
     const s = km.find(sym, g) orelse return null;
     return s.key;
+}
+
+/// Whether two strokes press the same key with the same modifier keys, in
+/// any order.
+pub fn sameStroke(a: Stroke, b: Stroke) bool {
+    if (a.key != b.key or a.mods_len != b.mods_len) return false;
+    for (a.mods[0..a.mods_len]) |m| if (std.mem.indexOfScalar(u32, b.mods[0..b.mods_len], m) == null) return false;
+    return true;
 }
 
 /// The stroke of one code point, or null when the layout lacks it.

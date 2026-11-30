@@ -1,0 +1,62 @@
+{
+ "gestures": [
+  "move 100 100",
+  "move 200 150",
+  "button 272 1",
+  "button 272 0",
+  "rel 5 -3",
+  "rel 9 0",
+  "button 273 1",
+  "button 273 0"
+ ],
+ "devices": [
+  {
+   "node": "event0",
+   "name": "Power Button",
+   "udev": "S:input/by-path/platform-LNXPWRBN:00-event\nI:5583168\nE:ID_INPUT=1\nE:ID_INPUT_KEY=1\nE:ID_BUS=platform\nE:ID_PATH=platform-LNXPWRBN:00\nE:ID_PATH_TAG=platform-LNXPWRBN_00\nE:ID_INTEGRATION=internal\nE:LIBINPUT_DEVICE_GROUP=19/0/1:LNXPWRBN/button\nG:power-switch\nQ:power-switch\nV:1\n",
+   "key_caps": "8000 10000000000000 0",
+   "readable": false
+  },
+  {
+   "node": "event1",
+   "name": "QEMU Virtio Tablet",
+   "udev": "S:input/by-path/pci-0000:00:05.0-event-mouse\nI:5759282\nE:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_BUS=pci\nE:ID_SERIAL=noserial\nE:ID_PATH=pci-0000:00:05.0\nE:ID_PATH_TAG=pci-0000_00_05_0\nE:ID_INTEGRATION=internal\nE:ID_FOR_SEAT=input-pci-0000_00_05_0\nE:LIBINPUT_DEVICE_GROUP=6/627/3:virtio4\nG:uaccess\nG:seat\nQ:uaccess\nQ:seat\nV:1\n",
+   "key_caps": "30400 1f0000 0 0 0 0",
+   "readable": true,
+   "abs_x": [
+    0,
+    0,
+    32767,
+    0,
+    0,
+    0
+   ],
+   "abs_y": [
+    0,
+    0,
+    32767,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "node": "event2",
+   "name": "QEMU Virtio Mouse",
+   "udev": "S:input/by-path/pci-0000:00:06.0-event-mouse\nI:5768830\nE:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_BUS=pci\nE:ID_SERIAL=noserial\nE:ID_PATH=pci-0000:00:06.0\nE:ID_PATH_TAG=pci-0000_00_06_0\nE:ID_INTEGRATION=internal\nE:ID_FOR_SEAT=input-pci-0000_00_06_0\nE:LIBINPUT_DEVICE_GROUP=6/627/2:virtio5\nG:uaccess\nG:seat\nQ:uaccess\nQ:seat\nV:1\n",
+   "key_caps": "30400 1f0000 0 0 0 0",
+   "readable": true
+  },
+  {
+   "node": "event3",
+   "name": "QEMU Virtio Keyboard",
+   "udev": "S:input/by-path/pci-0000:00:07.0-event-kbd\nI:5786380\nE:ID_INPUT=1\nE:ID_INPUT_KEY=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_BUS=pci\nE:ID_SERIAL=noserial\nE:ID_PATH=pci-0000:00:07.0\nE:ID_PATH_TAG=pci-0000_00_07_0\nE:ID_INTEGRATION=internal\nE:LIBINPUT_DEVICE_GROUP=6/627/1:virtio6\nG:power-switch\nQ:power-switch\nV:1\n",
+   "key_caps": "ffffffffff ffffffffffffffff ffffffffffffffff fffffffffffffffe",
+   "readable": false
+  }
+ ],
+ "events": {
+  "event1": "GbINawAAAABXpgEAAAAAAAMAAAAMCgAAGbINawAAAABXpgEAAAAAAAMAAQAUEAAAGbINawAAAABXpgEAAAAAAAAAAAAAAAAAGbINawAAAAAWbwIAAAAAAAMAAAAMFAAAGbINawAAAAAWbwIAAAAAAAMAAQAUGAAAGbINawAAAAAWbwIAAAAAAAAAAAAAAAAA",
+  "event2": "GbINawAAAAANOgMAAAAAAAEAEAEBAAAAGbINawAAAAANOgMAAAAAAAAAAAAAAAAAGbINawAAAAATAQQAAAAAAAEAEAEAAAAAGbINawAAAAATAQQAAAAAAAAAAAAAAAAAGbINawAAAADTygQAAAAAAAIAAAAFAAAAGbINawAAAADTygQAAAAAAAIAAQD9////GbINawAAAADTygQAAAAAAAAAAAAAAAAAGbINawAAAAA3kgUAAAAAAAIAAAAJAAAAGbINawAAAAA3kgUAAAAAAAAAAAAAAAAAGbINawAAAAAKXgYAAAAAAAEAEQEBAAAAGbINawAAAAAKXgYAAAAAAAAAAAAAAAAAGbINawAAAAAvJAcAAAAAAAEAEQEAAAAAGbINawAAAAAvJAcAAAAAAAAAAAAAAAAA"
+ }
+}

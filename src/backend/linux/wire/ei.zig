@@ -525,6 +525,15 @@ pub const Context = struct {
         try c.request(try d.object(.keyboard), ifaces.ei_keyboard.request.key, &.{ .{ .uint = code }, .{ .uint = @intFromBool(press) } });
     }
 
+    /// A round trip: every request sent before it was processed by the
+    /// EIS server once it returns.
+    pub fn roundtrip(c: *Context, deadline: ?u64) Error!void {
+        c.synced = false;
+        c.sync_id = c.newId();
+        try c.request(c.connection, ifaces.ei_connection.request.sync, &.{ .{ .new_id = c.sync_id }, .{ .uint = ifaces.ei_callback.interface.version } });
+        while (!c.synced) try c.dispatch(deadline);
+    }
+
     /// UTF-8 text, where the compositor offers ei_text (KWin).
     pub fn text(c: *Context, d: *Device, utf8: []const u8) Error!void {
         if (!d.resumed) return error.Suspended;

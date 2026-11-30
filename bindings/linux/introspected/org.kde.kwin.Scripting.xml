@@ -1,0 +1,24 @@
+<!-- Introspection of org.kde.KWin /Scripting, recorded from kwin_wayland 6.8.3 (`zig build session -- kde`):
+     gdbus introspect --session --dest org.kde.KWin --object-path /Scripting --xml
+     KWin exports this object from C++ (src/scripting/scripting.h, Q_SCRIPTABLE) and ships no XML of it.
+     Kept: the members neo-compute calls, the two-argument overload of loadScript alone (protogen takes one
+     signature per member). -->
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.kde.kwin.Scripting">
+    <method name="loadScript">
+      <arg type="i" direction="out"/>
+      <arg name="filePath" type="s" direction="in"/>
+      <arg name="pluginName" type="s" direction="in"/>
+    </method>
+    <method name="isScriptLoaded">
+      <arg type="b" direction="out"/>
+      <arg name="pluginName" type="s" direction="in"/>
+    </method>
+    <method name="unloadScript">
+      <arg type="b" direction="out"/>
+      <arg name="pluginName" type="s" direction="in"/>
+    </method>
+  </interface>
+</node>

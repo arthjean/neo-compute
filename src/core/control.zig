@@ -42,6 +42,9 @@ pub const Control = struct {
     /// `--mode background`, set before the hook and indicator threads
     /// start: they read it to choose their behavior.
     background: std.atomic.Value(bool) = .init(false),
+    /// Re-arms the kill switch refused since the last audit line: a click
+    /// on the paused label that no physical gesture made (P2, P3).
+    refused_rearms: std.atomic.Value(u32) = .init(0),
 
     pub const Toggled = enum { paused, rearmed };
 
@@ -63,6 +66,18 @@ pub const Control = struct {
         self.cancel.store(true, .release);
         self.changed();
         return true;
+    }
+
+    /// The session locked during an action (FR-59): stops it at its next
+    /// checkpoint and has it answered with the backend's reason, without
+    /// pausing, since the server may act again once the session is
+    /// unlocked. A plain `cancel` would leave the request unanswered, as a
+    /// client's cancellation does.
+    pub fn interrupt(self: *Control) void {
+        if (!self.busy.load(.acquire)) return;
+        self.tripped.store(true, .release);
+        self.cancel.store(true, .release);
+        self.changed();
     }
 
     /// Physical re-arm shortcut. Returns whether the server was paused.

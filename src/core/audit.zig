@@ -70,6 +70,10 @@ pub const Entry = struct {
     /// What the guard did after the action before this call, once that
     /// action had returned (`guard.linger_ms`): `restored` or `refused`.
     guard_late: ?Guard = null,
+    /// Clicks on the paused label the kill switch refused since the
+    /// previous call: none of them proved a physical gesture (decision
+    /// 0014, P2 and P3).
+    rearm_refused: u32 = 0,
     target: ?policy.Target = null,
     duration_ns: u64,
     /// ok, error, denied, paused, instance, cancelled.
@@ -167,6 +171,7 @@ pub fn format(w: *Io.Writer, e: Entry, now_ns: i96) !void {
     try w.print(",\"mode\":\"{s}\",\"ms\":{d:.1},\"result\":\"{s}\"", .{ e.mode, @as(f64, @floatFromInt(e.duration_ns)) / std.time.ns_per_ms, e.result });
     if (e.guard) |g| try w.print(",\"guard\":\"{t}\"", .{g});
     if (e.guard_late) |g| try w.print(",\"guard_late\":\"{t}\"", .{g});
+    if (e.rearm_refused > 0) try w.print(",\"rearm_refused\":{d}", .{e.rearm_refused});
     if (e.detail.verdict) |v| try w.print(",\"verdict\":\"{s}\"", .{v});
     if (e.text_len) |n| try w.print(",\"text_len\":{d}", .{n});
     if (e.detail.state) |s| {

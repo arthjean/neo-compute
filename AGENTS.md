@@ -50,8 +50,13 @@ Every change keeps these product invariants (PRD FR-07 to FR-18):
 | `zig build test -Dtest-filter=<name>` | Core tests on the fake backend, the Linux and Windows texts and their compile-time budgets, compile-time budget errors, module boundaries and OS names out of `src/core/` (`tests/imports_test.zig`), generator failure message, process lifecycle; on Windows also generated bindings, struct layouts and the PE import tables, on Linux the Linux backend's tests (the D-Bus, Wayland and EI byte tests among them), the ELF dynamic section, protogen's failure cases and determinism, and the signal, lock and XDG checks, and the launcher's tests (`tools/linux-session/session_test.zig`), which start headless `gnome` and `sway` sessions, the fixtures and Chrome in them, and create then remove `/tmp/dbus-nc-witness-test` to prove the witness; a family that is not installed is skipped. Omit the filter for the full gate |
 | `zig build cross` | The server of the other OS compiles: from Linux `neo-compute.exe`, `probe.exe` and `probe_c.exe` for x86_64-windows-gnu; from Windows the Linux server for x86_64 and aarch64 at glibc 2.28. Installed under `zig-out/cross/` |
 | `zig build session -- <famille> exec -- <commande>` | Linux: runs a command in a headless session isolated from the real one (`gnome`, `kde`, `sway`, `labwc`; `zig build session -- gnome <arguments de neo-compute>` runs the server there), then stops it. `zig-out/bin/linux-session` gives the exact code (`zig build` turns any failure into 1): the command's own, 2 when the session cannot start, 3 when the witness found a difference in the real session, 77 when a binary of the family is missing. `linux-session start <famille>` prints an id and keeps the session, `exec <id> -- <commande>` runs in it on the caller's standard streams, `stop <id>` ends it; `cycles <famille> <n>` runs n sessions in a row |
-| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2; and the input controls of EP-024 (`mouse`, `mouse-bounds`, `cursor`, `a29`, `mouse-buttons`, `drag`, `hover`, `scroll`, `session-closed`, `keyboard`, `type`, `type-unicode`, `type-toolkits`, `release-*`, `kill-*`, `indicator`, `input-private`, `extension-lost`, then `locked` last), which open a full-screen canvas and the fixture, the Qt fixture (`qt_fixture.py`, PySide6), KWrite on a file in the session's runtime folder and Chrome, open the overview once, start servers of this binary, switch the layout to `fr` and back, disable and enable the extension, and leave the session locked; an absent Qt, KWrite or Chrome is skipped and named. EP-025's ScreenCast and clipboard controls (`screencast-reduced` and `screencast-missing` before the extension, then `screencast`, `screencast-window`, `screencast-password`, US-096's `capture-oracle`, `capture-window`, `capture-scale`, `capture-damage`, `ui-marks`, `password-mask-image`, `capture-minimized`, `capture-scan-refused`, `capture-indicator`, `capture-label`, then `clipboard`, `screencast-stopped` before `locked`) open the swatch, marks, decoy, GTK and clip fixtures, set the display scale to 1, 2 and 1.5, light GNOME's screen sharing indicator, show the control label, stop every sharing as its click does, and overwrite the test session's clipboard. Their timings are Debug: the `marks` and `screenshot` budgets hold for a ReleaseFast server in a test session (`zig build -Doptimize=ReleaseFast --prefix <dir>`, then that binary's `setup` and a new Shell, as decision 0014 records) |
+| `zig build session -- <gnome\|kde\|sway> selftest` | Linux: the `dbus`, `wayland` and `ei` controls of EP-021 in a test session (`ei` moves the pointer on a GTK fixture and holds a key; skipped on wlroots); on `gnome` also the extension, window, display and input controls of EP-022 and the AT-SPI controls of EP-023 (`ui`, `ui-find`, `ui-act`, `ui-find-wait`, `password-mask`, `ui-hung`, `ui-find-cpu`, `ui-coords`), which open the GTK fixture, a decoy they stop with SIGSTOP, Chrome on `fixture.html` then `churn.html`, and set the display scale to 1, 1.5 and 2; and the input controls of EP-024 (`mouse`, `mouse-bounds`, `cursor`, `a29`, `mouse-buttons`, `drag`, `hover`, `scroll`, `session-closed`, `keyboard`, `type`, `type-unicode`, `type-toolkits`, `release-*`, `kill-*`, `indicator`, `input-private`, `extension-lost`, then `locked` last), which open a full-screen canvas and the fixture, the Qt fixture (`qt_fixture.py`, PySide6), KWrite on a file in the session's runtime folder and Chrome, open the overview once, start servers of this binary, switch the layout to `fr` and back, disable and enable the extension, and leave the session locked; an absent Qt, KWrite or Chrome is skipped and named. US-113's controls (`chromium-a11y`, `chromium-no-a11y`, `chromium-running`, `electron-a11y`) write a desktop entry and a fake Chromium into the session's folders, open Chrome with and without accessibility, and open Cursor on a text file through the session's `mimeapps.list` (skipped when absent). EP-025's ScreenCast and clipboard controls (`screencast-reduced` and `screencast-missing` before the extension, then `screencast`, `screencast-window`, `screencast-password`, US-096's `capture-oracle`, `capture-window`, `capture-scale`, `capture-damage`, `ui-marks`, `password-mask-image`, `capture-minimized`, `capture-scan-refused`, `capture-indicator`, `capture-label`, then `clipboard`, `screencast-stopped` before `locked`) open the swatch, marks, decoy, GTK and clip fixtures, set the display scale to 1, 2 and 1.5, light GNOME's screen sharing indicator, show the control label, stop every sharing as its click does, and overwrite the test session's clipboard. Their timings are Debug: the `marks` and `screenshot` budgets hold for a ReleaseFast server in a test session (`zig build -Doptimize=ReleaseFast --prefix <dir>`, then that binary's `setup` and a new Shell, as decision 0014 records) |
 | `zig build session -- gnome selftest --background` | Linux, EP-026: the background mode against the covered GTK fixture under a full-screen animated decoy of another process, which a RemoteDesktop session of the selftest presses F15 in every 250 ms, while a witness reads the focus, the pointer, the clipboard owner changes and injected input through the extension every 50 ms (`bg-setup`, `bg-must-catch`, `bg-loop`: 1,000 actions, 0 violation); the target, `{occluded}` and settling (`bg-target`, `bg-occluded`, `bg-settle`, `bg-target-closed`); the foreground guard (`bg-guard-restore`, `bg-guard-user`, `bg-guard-late`, `bg-guard-token`, which clicks a critical notification of the notifier fixture through a RemoteDesktop pointer, `bg-restore`, `bg-launch`, which writes a desktop entry in the session's `XDG_DATA_HOME`); the covered capture (`bg-capture` of a 2560x1440 swatch, `bg-capture-frozen`, `bg-capture-password`); the shortcut and the label (`bg-indicator`, `bg-kill-*`). Its `bg-capture` budget holds for a ReleaseFast server run through `zig build session -- gnome exec -- <dir>/bin/neo-compute selftest --background` |
+| `zig build session -- kde selftest` | Linux, EP-027: a nested Plasma (see Architecture) runs the KWin script controls (`kwin-script`, `windows-list`, `windows-manage`, `windows-focus`, `cursor`, `script-lost`, `script-sigkill`), the capture and clipboard controls (`capture-window`, `capture-covered`, `capture-budget`, `clipboard`, `password-mask-image`, `capture-closed`) and `kde-no-evdev` (real input refused without `--physical-input evdev`, P2); the input controls need evdev and are skipped there, named. They open the GTK fixture, the marks and clip fixtures and a decoy and unload the server's script once. `capture-budget` is judged on a ReleaseFast server (`zig build session -- kde exec -- <dir>/bin/neo-compute selftest`) |
+| `zig build vm-image -- kde` | Linux, US-129: the `kde-vm` bench's base image, once: downloads the pinned Fedora KDE Plasma Live image and Fedora Cloud image (SHA-256 in `tools/linux-session/vm.zig`, from Fedora's signed CHECKSUM files) into `$XDG_CACHE_HOME/neo-compute/vm/`, the bench's only network step; a builder VM of the Cloud image, without network, copies the Live system onto the base disk and configures it (`tools/linux-session/vm/install.sh`, cloud-init), and writes its kernel and an initramfs for a disk beside it (`kde-<key>.vmlinuz`, `.initramfs`), which the runs boot directly. It refuses an image without KWin 6.8.x or without a package the bench runs, and names the result after both hashes and the install files: a changed file asks for a new image. 7.5 GB of downloads and image |
+| `zig build session -- kde-vm selftest` | Linux, US-129 and US-130: every control of `kde selftest` in a full Plasma 6.8 session of a throwaway QEMU/KVM overlay (no network interface, repository read-only through virtiofs, commands through the agent on vsock), with the input controls under `--physical-input evdev`: `kde-mouse`, `kde-keyboard`, `type-unicode`, `key-reserved`, `release-*`, `virtual-no-evdev`, `kill-mouse`, `kill-pause`, `indicator`, `system-dialog`, then `locked` last. The user's hand is QEMU's virtio tablet, mouse and keyboard, evdev devices for the guest (`physical.Hand`, QMP through the launcher). Rendering budgets are written, not judged (`Report.budgets`); the kill switch, release and guard budgets are. `zig build session -- kde-vm kde-probe [SECONDS]` runs the probe there (A27 in a full session, the `evdev` step, the subtraction as a measure); `kde-vm exec -- <command>` runs any command. Exit codes as `session`'s; 77 without `/dev/kvm`, `/dev/vhost-vsock`, `virtiofsd` or the image |
+| `zig build session -- kde-vm selftest --background` | Linux, US-109 and US-130: the background suite in the VM, with `bg-guard-user` played by a QEMU click with no motion in the second before it, 10 times, then the chords |
+| `zig build session -- kde selftest --background` | Linux, US-109: the GNOME background suite's `bg-setup`, `bg-must-catch`, `bg-loop`, `bg-guard-restore`, `bg-guard-user`, `bg-restore` and `bg-launch` under KWin; the user is a second EIS context of the KWin under test, the witness a KWin script of the selftest's own plus an `ext-data-control` client |
 | `zig build bench -- --check bench/baseline-linux.json` | Linux: `transport` and `diff` against their Linux references. A baseline of another OS (`os` key; none means Windows) is refused before any scenario runs, and a scenario of the baseline that does not run fails the gate |
 | `zig build bench -- --check bench/baseline.json` | ReleaseFast p95 and p50 within 110 % of the baseline and under the absolute budgets in `src/core/bench.zig`. A p95 above 110 % still passes under the limit of its own noise (`fence`: Q3 + 1.5 IQR of the p95 of the five baseline passes, `passes_p95_us`), printed when it applies. The taskbar scenarios (`snapshot`, `ui_tree`) are provider-relative: a UIA stage above its reference passes within 110 % of `probe_c ... full` run around the series (decision 0010). `bg-act` and `bg-settle` run the background mode behind the decoy; `bg-settle` is budgeted on its `settle` stage, which every other scenario only reports; `bg-capture` is `screenshot` of a 2560x1440 test window entirely under a decoy larger than the display (US-061, < 60 ms p95) |
 | `zig build run -- selftest` | Capture, mouse, keyboard, UIA and DPI against a window the test creates. `-- selftest --capture gdi` runs it with every capture through the GDI fallback (US-032) and skips the DXGI-only checks |
@@ -341,6 +346,84 @@ cursor by 6 px once. Run them one at a time.
   focus take (`SimulateGesture`). GTK 4 drops a button activation that
   comes within 250 ms of the previous one: a loop that counts effects does
   not use `invoke` on a button.
+- KDE desktop (EP-027, `src/backend/linux/kde/`, decision 0014 "Mesures
+  d'EP-027"). A `kde` test session nests two KWins: a host
+  (`kwin_wayland --virtual`, socket `wayland-host`, its own bus given to
+  commands as `NC_HOST_BUS`) and, full screen in it, the KWin under test.
+  Input an EIS context of the host sends (`physical.Hand.open`) reaches the
+  KWin under test as physical input of its own seat: that is how a control
+  plays the user's hand; `Hand.openSession` is a second injector of the
+  KWin under test. KWin 6.8.3's nested backend crashes once the host seat
+  loses its last pointer, so `Hand` keeps one host context open for the
+  process's life (the anchor). KWin 6.8.3 also crashes when the bus name
+  of an EIS context's caller goes while it holds a modifier, so the server
+  never calls `connectToEIS` itself: `main` forks the EI release guardian
+  at start under KDE (`kde/eis_guard.zig`, P9, P10), which owns each
+  context, relays whole EI messages, tracks what is held and releases it
+  when the server's end closes (`release-sigkill-modifier`). A gdb trace of the KWin under test needs its argv wrapped in
+  `session.zig` (ptrace attach is refused); restore it after. Windows,
+  stacking, activation, the pointer and the pause shortcut come from a
+  script the server writes and loads through `/Scripting`
+  (`kwin.zig`, `script.js`), which long-polls `org.neocompute.KWin1.Next`
+  and sends `Event`s (`activated` with `app`, `title` and `under`,
+  `cursor`, `shortcut`); a second script in one process gets
+  `neo-compute-<pid>-<n>`. `QueryPointer` gives no screen position: no
+  pointer without the script. Capture is ScreenShot2 (`screenshot.zig`,
+  `hide-caller-windows` keeps the label out), the clipboard
+  `ext-data-control-v1` (`clipboard.zig`), the label a layer-shell surface
+  drawn with `wl_shm` (`label.zig`, glyphs from `tools/labelfont/gen.py`).
+  Real input needs `--physical-input evdev` (P2, US-130): the server opens
+  the mice and touchpads udev marks and it may read (`common/evdev.zig`,
+  the README's udev rule), never a node with letter keys, before the kill
+  switch starts (`Linux.setPhysicalInput`); without it the capability table
+  refuses pointer, keyboard and text. The kill switch (`killswitch.zig`)
+  trips on any evdev button press or more than 8 px of evdev motion during
+  an action; the subtraction of `subtract.zig` is a measure of
+  `kde-probe` only. The pause shortcut pauses and never lifts a pause
+  (any EIS context may press it), except in background mode where it
+  toggles; a click on the label "En pause : clique ici pour reprendre",
+  whose input region covers it only while paused, lifts it when its
+  `wl_pointer.button` press and release each date within 1 ms of an evdev
+  edge of the same button (A48: KWin gives libinput's kernel time). A
+  refused click counts in `Control.refused_rearms`, written as
+  `rearm_refused` on the next audit line. The guard's gesture is an evdev
+  press within 100 ms before the activation or a kglobalaccel
+  `globalShortcutPressed` from KWin's name within 1 s; without evdev, a
+  cursor someone else moved within 1 s onto the window activated
+  ("approximative"). A text with a character outside the layout goes
+  whole through EI's text interface, Return and Tab committed: in a full
+  session GTK applied a commit before a key sent ahead of it, even after an
+  EI round trip.
+- The `kde-vm` bench (US-129, `tools/linux-session/vm.zig`, `vm_agent.zig`,
+  `vsock.zig`, `vm/`). QEMU runs with `-run-with exit-with-parent=on` and
+  the launcher's pid in `<rt>/nc/launcher.pid`: a run whose launcher died
+  is swept, overlay included, by the next one. The bench's settings reach
+  the guest through fw_cfg, which root copies to `/run/nc/` at boot
+  (`nc-boot.sh`): `/run/nc/bench` reading `kde-vm` is the only bench
+  marker a VM process trusts (`input_probe.inVmBench`). The agent runs in
+  the Plasma session (systemd user unit) and answers the host's CID alone.
+  QMP `input-send-event` takes the display's id (`video0`), to which the
+  virtio input devices are bound (`display=video0`); the guest has no
+  i8042 or vmport mouse. The kernel drops an absolute event whose value did
+  not change: `Hand.moveTo` reaches a repeated point through its neighbor.
+  KWin moves the pointer's focus a moment after an EIS absolute motion: a
+  press 5 ms after it went to the window below, 25 ms after reached the
+  target. A QEMU gesture lands later than an EIS one sent after it (virtio,
+  evdev, libinput): wait for the physical release before an injected
+  click meant to follow it.
+- Chromium under Linux (EP-029, decision 0014 "Mesures d'EP-029"). A
+  program is Chromium or Electron when `resources.pak` or
+  `chrome_100_percent.pak` lies beside its real path (`launch.chromiumDir`):
+  `app_launch` adds `--force-renderer-accessibility` and
+  `ACCESSIBILITY_ENABLED=1`, and a window's process is judged the same way
+  through `/proc/<pid>/exe`. Chrome writes its title over its argv and
+  environment: its environment cannot be read, its command line reads as
+  one string. `neo-compute occlusion-probe linux`, run through
+  `zig build session -- <famille> exec`, measures whether a covered,
+  minimized or capture-recorded Chrome's tree follows `ui_act` (about
+  10 min). Mutter freezes a covered Chrome unless a window ScreenCast
+  stream records it, KWin never does; both freeze a minimized one
+  (`Layer.draws_covered`, `minimizedChromiumLags`).
 - AT-SPI (EP-023, `src/backend/linux/atspi/`). `access.zig` owns a
   connection to the accessibility bus (`org.a11y.Bus.GetAddress`) and
   `events.zig` a second one whose thread counts each application's events
@@ -367,7 +450,10 @@ cursor by 6 px once. Run them one at a time.
   argument validation derive from each `Args` struct at comptime
   (`src/core/registry.zig`). Allocate tool output from `ctx.arena`, never the
   GPA: steady-state requests allocate nothing from it. Long operations poll
-  `ctx.cancelled()` or wait with `ctx.sleep`.
+  `ctx.cancelled()` or wait with `ctx.sleep`. `Control.cancel` alone is a
+  client's cancellation, whose request gets no response: a kill switch
+  stops an action with `trip` (pause) or `interrupt` (a lock, answered with
+  its reason, no pause), never by setting `cancel` itself.
 - The first 17 tools must match `tests/fixtures/toolset_20260801.json`, a copy
   of Anthropic's external toolset contract: fix `tools.zig`, never the fixture.
   Extensions are optional parameters only.

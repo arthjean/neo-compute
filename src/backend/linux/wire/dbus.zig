@@ -764,6 +764,14 @@ pub const Message = struct {
     pub fn is(m: Message, comptime s: Signal) bool {
         return m.header.kind == .signal and eqlOpt(m.header.interface, s.interface) and eqlOpt(m.header.member, s.member);
     }
+
+    /// Whether this is a call of method `method` on `path` with the
+    /// method's own arguments (a connection that serves an object).
+    pub fn isCall(m: Message, comptime method: Method, path: []const u8) bool {
+        return m.header.kind == .call and eqlOpt(m.header.interface, method.interface) and
+            eqlOpt(m.header.member, method.member) and eqlOpt(m.header.path, path) and
+            std.mem.eql(u8, m.header.signature, method.in);
+    }
 };
 
 fn eqlOpt(a: ?[]const u8, b: []const u8) bool {

@@ -1,0 +1,12 @@
+[Unit]
+Description=neo-compute kde-vm bench settings and shares
+Before=display-manager.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nc-boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

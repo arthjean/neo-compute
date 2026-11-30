@@ -9,7 +9,9 @@
 | 1.2 | 2026-11-20 | Arthur Jean | Toute preuve sous Windows (gates de l'hôte Windows, `selftest`, `selftest --background`, bench Windows, dry run des évals Windows) sort des stories et passe dans l'epic final EP-033 (US-126 à US-128) : le portage s'itère et se certifie sous Linux sans redémarrer sous Windows |
 | 1.1 | 2026-11-20 | Arthur Jean | P1, P3, P9, P10 et P12 tranchés (décision 0014, « Amendement du PRD Linux ») : pause à la perte de l'extension (US-094) ; evdev limité aux périphériques de pointeur et réarmement par un clic physique sur le libellé sous wlroots (US-121, US-125) ; filtre seccomp étendu à `execve`, `ptrace` et `process_vm_*` (US-119) ; lanceur qui ne reçoit qu'un identifiant `.desktop` (US-099) ; crochets de test absents des builds de release (`-Dtest-hooks`, US-083, US-120) |
 | 1.3 | 2026-11-22 | Arthur Jean | D9 amendé (décision 0014, « Amendement du 2026-11-22 ») : le texte hors disposition passe en entier par la méthode de saisie de GNOME Shell (A26 bis), plus par Ctrl+Maj+U ni par le presse-papiers ; US-092 réécrite et libérée de US-098. Le critère « libellé absent des captures » de US-094 passe à US-096 (contrôle `capture-no-label`) |
+| 1.5 | 2026-11-30 | Arthur Jean | Revue d'EP-027 (décision 0014, « Amendement du 2026-11-30 : source physique exacte sous KDE ») : le Plasma imbriqué du banc tient lieu de vraie session pour US-105 ; US-129 ajoute un banc VM d'une session Plasma complète, dont l'entrée QEMU est physique pour l'invité ; US-130 donne au kill switch, à la garde et à la levée de la pause sous KDE la source evdev de US-121 ; P2 réécrit sur le modèle de P3 : sans evdev, pas d'entrée réelle sous KDE, et la pause ne se lève que par un clic physique sur le libellé, prouvé par l'appariement de ses fronts avec evdev (A48). US-107 et US-109 se certifient avec US-130 |
 | 1.4 | 2026-11-29 | Arthur Jean | D10 et D11 amendés (décision 0014, « Amendement du 2026-11-29 ») : A25 infirmée, ScreenCast est la voie de capture sous GNOME ; US-096 réécrite en « capture GNOME complète par ScreenCast » (indicateur de partage allumé voulu, `capture-indicator` ; libellé de US-094 mesuré dans les images, `capture-label` ; régions modifiées pour `changes`, de Mutter ou par tuiles ; oracle par l'extension) ; Definition of Done d'EP-025 ajustée |
+| 1.6 | 2026-11-30 | Arthur Jean | US-129 : l'image de base vient de l'image Live Fedora KDE Plasma 45 épinglée, copiée hors ligne par une VM de construction (Plasma Login Manager, KWin 6.8.1) ; un verrouillage pendant une action y répond par le verrou au lieu de laisser la requête sans réponse (FR-59, GNOME et KDE). |
 
 ## Problem Statement
 
@@ -78,7 +80,7 @@ Ces points ne sont pas tranchés par les décisions D1 à D14. Ils touchent la s
 | # | Point proposé | Preuve ou raison | Stories qui en dépendent |
 |---|---|---|---|
 | P1 | **Décidé le 2026-11-20.** Sous GNOME, l'entrée réelle exige l'extension, seule source du kill switch par entrée physique. Sans elle, les outils d'entrée sont refusés. Si l'extension disparaît en cours de session, le serveur relâche tout et se met en pause | D14 exige le kill switch avant l'entrée réelle ; aucune API de Mutter ne distingue l'entrée physique (audit 7, mesuré) ; l'extension seule donne la position des fenêtres pour viser (audit 4.1) | US-090 à US-094 |
-| P2 | Sous KDE, le kill switch se déclenche sur un mouvement physique du pointeur, détecté en retirant de la position du curseur celle que le serveur a injectée, et sur le raccourci de pause. Le serveur refuse d'injecter la combinaison de ce raccourci. Un Échap physique ne déclenche rien | D4 (soustraction) ; KWin ne donne les touches qu'au nom d'Orca, que D5 interdit (audit 4.2) ; A41, validée par US-105 | US-107 |
+| P2 | **Décidé le 2026-11-30**, aligné sur P3. Sous KDE, l'entrée réelle n'est possible qu'avec `--physical-input evdev`, qui ne lit que les souris et pavés tactiles : un bouton physique ou un mouvement physique de plus de 8 px met en pause, le raccourci de pause du script met en pause, et seul un clic physique sur le libellé « en pause » la lève, prouvé par l'appariement de ses deux fronts avec ceux d'evdev (A48). Le serveur refuse d'injecter la combinaison du raccourci. Sans evdev, les outils d'entrée réelle sont refusés ; la soustraction ne sert plus qu'à la mesure (`kde-probe`) | KWin ne dit de quel périphérique vient ni une touche ni un clic, et ne donne les touches qu'au nom d'Orca, que D5 interdit (audit 4.2) ; un raccourci pressé par n'importe quel contexte EIS lèverait la pause (revue d'EP-027) ; la soustraction a manqué un mouvement sur 200 (A41) ; D4 | US-107, US-130 |
 | P3 | **Décidé le 2026-11-20.** Sous wlroots, l'entrée réelle n'est possible qu'avec `--physical-input evdev`, qui ne lit que les souris et pavés tactiles, jamais un clavier. Un mouvement physique de plus de 8 px met en pause ; Échap ne déclenche rien. Le réarmement se fait par un clic physique sur le libellé « en pause ». Le mode arrière-plan y est refusé | D4 (evdev sur activation explicite) ; lire les claviers donnerait toutes les frappes ; un pointeur virtuel ne crée aucun événement evdev (A42), donc un clic confirmé par evdev ne peut pas venir d'un programme ; D1 (pas d'empilement, audit 4.3) | US-110, US-112, US-121, US-125 |
 | P4 | Les sous-commandes `neo-compute setup` et `neo-compute setup --uninstall`, et ce qu'elles modifient : dossier de l'extension, `enabled-extensions`, rien d'autre | D2 (installation par commande explicite) ; FR-54 | US-082 |
 | P5 | Sous Linux, `selftest` refuse la session réelle sans `--real-session` | Huit des neuf incidents de l'audit viennent de sondes qui ont touché la session réelle (audit 12) | US-081 |
@@ -96,10 +98,10 @@ Ces points ne sont pas tranchés par les décisions D1 à D14. Ils touchent la s
 |---|---|---|
 | 1 : GNOME au premier plan | EP-019 à EP-025, plus US-119 (US-097 y passe, A25 infirmée) | 106 |
 | 2 : arrière-plan et mesures GNOME | EP-026, EP-029, EP-030, EP-031, US-120 | 37 |
-| 3 : KDE et wlroots | EP-027, EP-028 | 33 |
+| 3 : KDE et wlroots | EP-027, EP-028 | 43 |
 | 4 : validation Windows | EP-033 | 8 |
 
-Périmètre : 15 epics, 62 stories, 184 points. Si la sonde US-095 infirme A25, US-097 devient P0 et passe en livraison 1.
+Périmètre : 15 epics, 64 stories, 194 points. Si la sonde US-095 infirme A25, US-097 devient P0 et passe en livraison 1.
 
 ## Non-Goals
 
@@ -192,6 +194,7 @@ Les sources primaires sont l'audit `docs/research/2026-11-20-audit-portage-linux
 - **A45 :** le binaire aarch64 fonctionne. Il a été construit, jamais exécuté (audit 10). Validé par US-120 sous émulation.
 - **A46 :** une application Electron porte `chrome_100_percent.pak` ou `resources.pak` à côté de son exécutable, comme les trois installées ici (Research Findings), et accepte `--force-renderer-accessibility`. Validé par US-113 avec Cursor.
 - **A47 :** sous wlroots, un écran verrouillé par `ext-session-lock` se reconnaît : aucune fenêtre de `ext-foreign-toplevel` n'est active, ou `LockedHint` de logind vaut vrai. Sans ce signal, une entrée injectée pourrait taper dans l'invite de déverrouillage, et des échecs répétés bloquer le compte. Validé par US-112 avec swaylock sur le banc sway.
+- **A48 :** sous KWin, l'horodatage de `wl_pointer.button` d'un clic physique est celui de son événement evdev (le temps du noyau que libinput transmet), à 1 ms près, pour l'appui comme pour le relâchement. Si elle tombe, le réarmement de P2 revient à la fenêtre de 50 ms de US-125, faiblesse consignée dans 0014. Validée par US-130 dans le banc `kde-vm`.
 
 ### Hard Constraints
 
@@ -971,7 +974,7 @@ Porter le mode `--mode background` sous GNOME : rien ne prend la souris, le clav
 
 Porter le serveur sous KWin : entrée par EIS, capture par ScreenShot2, fenêtres et garde par un script KWin persistant, presse-papiers par data-control, libellé par layer-shell (chantier L8). Livraison 3.
 
-**Definition of Done:** `zig build session -- kde selftest` et `zig build session -- kde selftest --background` passent. Les verdicts de A27, A28, A41, A43, A44 et A31 sous KDE sont consignés dans 0014.
+**Definition of Done:** `zig build session -- kde selftest` et `zig build session -- kde selftest --background` passent, ainsi que `zig build session -- kde-vm selftest` et `zig build session -- kde-vm selftest --background` (US-129, US-130). Les verdicts de A27, A28, A41, A43, A44 et A31 sous KDE sont consignés dans 0014. US-107 et US-109 se certifient avec US-130 : sans source physique exacte, la soustraction a manqué un mouvement sur 200 et ne voit pas un clic sans mouvement préalable (0014, mesures d'EP-027).
 
 #### US-105: Sonde A27, A28 et A41 sur une vraie session Plasma
 **Description:** En tant qu'Arthur, je veux vérifier dans ma vraie session Plasma que KWin donne EIS, ScreenShot2 et le scripting sans dialogue, et que la détection de mes gestes par soustraction tient, afin que le backend KDE repose sur la session réelle et pas seulement sur KWin sans écran.
@@ -1021,6 +1024,7 @@ Porter le serveur sous KWin : entrée par EIS, capture par ScreenShot2, fenêtre
 - [ ] Les caractères hors disposition passent par l'interface de texte EI. Le contrôle `type-unicode` vérifie « é ü 😀 中文 » dans la fixture, et le verdict de A34 est consigné dans 0014.
 - [ ] Les contrôles `release-eof`, `release-sigint`, `release-sigterm` et `release-sigkill` passent sous KWin en moins de 50 ms (KWin mesuré à 3,2 à 4,3 ms au `kill -9`, audit 4.2).
 - [ ] Le kill switch (P2) se déclenche quand le curseur s'écarte de plus de 8 px de la dernière position injectée par le serveur. Le contrôle `kill-mouse` le vérifie : un second contexte EIS du banc déplace le pointeur de 9 px pendant un `left_click_drag`, et le serveur passe en pause en moins de 100 ms.
+- Amendement du 2026-11-30 (P2 réécrit) : la soustraction de ce critère tient jusqu'à US-130, qui la remplace par evdev et refuse l'entrée réelle sans lui. US-107 se certifie avec US-130.
 - [ ] Le raccourci de pause, déclaré par le script, met le serveur en pause en moins de 100 ms (contrôle `kill-pause`, appui envoyé par le second contexte EIS du banc).
 - [ ] Étant donné `key` ou `hold_key` avec la combinaison du raccourci de pause, alors l'outil refuse avec « Combinaison réservée au raccourci de pause de neo-compute : refusée. » et rien n'est envoyé. Toute activation du raccourci vient donc d'un autre que le serveur (FR-12).
 - [ ] Étant donné une fenêtre active d'identifiant d'application `org.kde.polkit-kde-authentication-agent-1`, rendue par le script, alors les outils d'entrée sont refusés avec le message de dialogue système de US-119 (contrôle `system-dialog`, fixture lancée avec cet `--app-id`).
@@ -1058,6 +1062,41 @@ Porter le serveur sous KWin : entrée par EIS, capture par ScreenShot2, fenêtre
 - [ ] `zig build session -- kde selftest --background` passe `bg-loop` (1 000 actions, 0 violation) et détecte `bg-must-catch`.
 - [ ] `neo-compute occlusion-probe linux` (US-114) tourne dans la session `kde`. Le verdict de A31 sous KDE est consigné dans 0014, et les règles de `a11y.zig` reçoivent les situations KDE mesurées.
 - [ ] Étant donné un geste capable de changer la fenêtre active (clic physique hors de la fenêtre de l'utilisateur), alors aucune restauration n'a lieu.
+
+#### US-129: Banc VM d'une session Plasma complète
+**Description:** En tant qu'Arthur, je veux un banc qui fait tourner une vraie session Plasma 6.8 complète dans une VM locale, avec une entrée physique pour l'invité, afin de prouver le backend KDE dans les conditions d'un bureau réel sans toucher à ma session.
+
+**Priority:** P1
+**Size:** L (5 pts)
+**Dependencies:** Blocked by US-075, US-105
+
+**Acceptance Criteria:**
+- [ ] `zig build vm-image -- kde` télécharge l'image d'installation de Fedora KDE Plasma dont l'URL et le SHA-256 sont épinglés dans le dépôt, vérifie le SHA-256 avant tout usage, et installe sans intervention une image de base qcow2 (son système copié par une VM de construction sans réseau : Anaconda ne s'installe pas sans écran depuis l'image Live, écart consigné dans 0014) dans `$XDG_CACHE_HOME/neo-compute/vm/`, hors du dépôt. Une image déjà construite pour le même SHA-256 est réutilisée. C'est la seule étape réseau du banc ; le serveur n'en fait aucune.
+- [ ] L'image de base n'est retenue que si elle embarque KWin 6.8.x : sinon `vm-image` échoue en nommant la version trouvée.
+- [ ] `zig build session -- kde-vm <commande>` démarre la VM par QEMU/KVM (4 vCPU, 6 Go) sur une surcouche qcow2 jetable de l'image de base, sans aucune interface réseau (`-nic none`), connexion automatique d'un utilisateur de test dans une session Plasma Wayland complète (plasmashell, kglobalaccel, ksmserver, agent polkit, kscreenlocker). La session est prête en moins de 60 s depuis une image de base construite.
+- [ ] Le dépôt est monté en lecture seule dans l'invité (virtiofs), et le binaire de neo-compute et les fixtures y tournent. Les commandes passent par vsock, jamais par le réseau. Les codes de sortie sont ceux de `linux-session` : celui de la commande, 2 si la VM ne démarre pas, 77 si QEMU, KVM ou l'image de base manquent.
+- [ ] Les gestes physiques des contrôles passent par QMP (`input-send-event`) vers une souris, un pavé de tablette et un clavier virtio de la VM : pour l'invité, ce sont des périphériques evdev, donc une entrée physique. `physical.Hand` a une implémentation `kde-vm` qui demande ces gestes au lanceur par vsock.
+- [ ] À la fin, la VM est arrêtée et la surcouche supprimée. Le témoin du lanceur ne trouve aucune différence dans la session de l'hôte.
+- [ ] `zig build session -- kde-vm selftest` et `zig build session -- kde-vm selftest --background` jouent les contrôles d'EP-027 avec la main QMP. Les budgets de temps n'y sont pas jugés (rendu logiciel dans la VM) : les contrôles écrivent leurs mesures, et les budgets restent jugés dans la session `kde`.
+- [ ] `neo-compute kde-probe` tourne dans `kde-vm` avec la main QMP. Le verdict de A27 en session Plasma complète est consigné dans 0014.
+
+#### US-130: Source physique exacte sous KDE par evdev
+**Description:** En tant qu'Arthur, je veux que le kill switch, la garde du premier plan et la levée de la pause sous KDE sachent avec certitude qu'un geste vient de ma main, et qu'aucun programme de ma session ne puisse relancer l'agent à ma place, afin que l'entrée réelle reste sous mon contrôle.
+
+**Priority:** P1
+**Size:** L (5 pts)
+**Dependencies:** Blocked by US-121, US-129 (le code de US-107 et US-109, qui se certifient avec elle)
+
+**Acceptance Criteria:**
+- [ ] Sous KDE, `--physical-input evdev` lit les souris et pavés tactiles par le lecteur de US-121 (nœuds marqués `ID_INPUT_MOUSE` ou `ID_INPUT_TOUCHPAD`, jamais un nœud qui annonce des touches de clavier). L'image de US-129 porte la règle udev du `README`, qui ne donne que cette lecture.
+- [ ] Sans `--physical-input evdev`, les outils d'entrée réelle sous KDE répondent « Entrée réelle indisponible sous KDE : aucun kill switch sans --physical-input evdev (lecture des seules souris dans /dev/input). Relance neo-compute avec cette option si tu l'acceptes. » et rien n'est envoyé (P2). Le tableau des capacités le dit. Les outils d'accessibilité, de capture et le mode arrière-plan restent disponibles.
+- [ ] Le contrôle `virtual-no-evdev` sous `kde-vm` liste `/dev/input` avant et après l'ouverture d'un contexte EIS et 200 mouvements injectés : aucun nœud nouveau, aucun événement lu. Le verdict de A42 sous KWin est consigné dans 0014.
+- [ ] Le kill switch se déclenche sur tout bouton physique et sur un mouvement physique cumulé de plus de 8 px pendant une action, en moins de 100 ms (contrôle `kill-mouse` sous `kde-vm`, geste QMP). `kde-probe` sous `kde-vm` : 200 injections, au moins 30 gestes QMP, chacun détecté en moins de 100 ms, aucune injection prise pour physique ; la sonde mesure aussi la soustraction sur les mêmes gestes et en écrit les manqués.
+- [ ] Le raccourci de pause met en pause et ne la lève plus. La pause ne se lève que par un clic sur le libellé « En pause : clique ici pour reprendre », dont la région d'entrée ne couvre la surface que pendant la pause. Le clic n'est accepté que si l'appui et le relâchement de `wl_pointer.button` reçus par le libellé coïncident chacun, à 1 ms près, avec un appui et un relâchement evdev du même bouton (A48). Sinon la pause reste et l'audit enregistre un réarmement refusé.
+- [ ] Le contrôle `kill-pause` sous `kde-vm` vérifie qu'un appui du raccourci par un second contexte EIS, un clic EIS sur le libellé, et un clic EIS sur le libellé envoyé pendant un clic QMP ailleurs à l'écran laissent la pause, et qu'un clic QMP sur le libellé la lève. Le verdict de A48 est consigné dans 0014 ; s'il tombe, le critère revient à la fenêtre de 50 ms de US-125 et 0014 consigne la faiblesse.
+- [ ] Un appui physique de bouton dans les 100 ms qui précèdent une activation est un geste (règle de US-101) : la garde ne restaure pas. Le contrôle `bg-guard-user` sous `kde-vm` clique par QMP sur la fixture sans aucun mouvement dans la seconde qui précède : non restauré 10 fois sur 10, avec `"guard":"user"` dans l'audit. Une activation par un script sans geste reste rendue en moins de 200 ms.
+- [ ] En mode arrière-plan, les gestes evdev ne mettent rien en pause (FR-36) ; ils ne servent qu'à la garde. Sans evdev, la garde garde la règle approchée de 0014 (raccourci global, curseur déplacé dans la seconde), que le tableau des capacités nomme « approximative ».
+- [ ] Étant donné `--physical-input evdev` sans périphérique de pointeur lisible sous KDE, alors le serveur l'écrit au démarrage et refuse les outils d'entrée avec le message de US-121.
 
 ---
 

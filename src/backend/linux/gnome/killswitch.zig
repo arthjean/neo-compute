@@ -321,7 +321,7 @@ pub const KillSwitch = struct {
                 // FR-59: nothing stays held on a locked screen, and the
                 // running action stops.
                 ks.input.releaseHeld();
-                if (ks.control.busy.load(.acquire)) ks.control.cancel.store(true, .release);
+                ks.control.interrupt();
                 ks.trip_ns.store(sock.nowNs(), .release);
             }
             return;

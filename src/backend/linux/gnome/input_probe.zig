@@ -55,7 +55,24 @@ const budget_ms = 50;
 pub fn inBench(map: *const Environ.Map) bool {
     const session: []const u8 = map.get("NC_SESSION") orelse "";
     if (session.len == 0) return false;
+    if (std.mem.eql(u8, session, "kde-vm")) return inVmBench();
     return benchRuntime(map.get("XDG_RUNTIME_DIR") orelse return false, std.os.linux.getuid());
+}
+
+/// The `kde-vm` bench (US-129): a VM whose `/run/nc/bench` root wrote from
+/// the hypervisor's fw_cfg at boot. No other machine has it.
+pub fn inVmBench() bool {
+    const linux = std.os.linux;
+    const rc = linux.open("/run/nc/bench", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return false;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var st: linux.Statx = undefined;
+    if (linux.errno(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .UID = true }, &st)) != .SUCCESS or st.uid != 0) return false;
+    var buf: [16]u8 = undefined;
+    const n = linux.read(fd, &buf, buf.len);
+    if (linux.errno(n) != .SUCCESS) return false;
+    return std.mem.eql(u8, std.mem.trim(u8, buf[0..n], " \n"), "kde-vm");
 }
 
 fn benchRuntime(rt: []const u8, uid: u32) bool {

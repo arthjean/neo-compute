@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>A31 neo-compute</title>
+<!--
+  The page of `neo-compute occlusion-probe linux` (US-114, A31): a check
+  box whose changes the page counts, and a counter that changes every
+  `tick` ms (query `?tick=1000` for the slow page, `?tick=50` for the
+  animated one). The probe reads both through AT-SPI, in view and covered.
+-->
+<style>
+  body { font: 16px sans-serif; margin: 12px; }
+</style>
+</head>
+<body>
+<p><input id="box" type="checkbox" aria-label="Case A31"> <label for="box">Case A31</label></p>
+<p id="count">Bascules 0</p>
+<p id="tick">Tic 0</p>
+<script>
+  const tick = Number(new URLSearchParams(location.search).get("tick")) || 1000;
+  let n = 0;
+  let changes = 0;
+  const tickEl = document.getElementById("tick");
+  const countEl = document.getElementById("count");
+  setInterval(() => { n += 1; tickEl.textContent = "Tic " + n; }, tick);
+  document.getElementById("box").addEventListener("change", () => { changes += 1; countEl.textContent = "Bascules " + changes; });
+</script>
+</body>
+</html>

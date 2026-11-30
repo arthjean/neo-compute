@@ -1,0 +1,17 @@
+<!-- Introspection of org.kde.KWin /ScreenSaver, recorded from kwin_wayland 6.8.3 (`zig build session -- kde`):
+     gdbus introspect --session --dest org.freedesktop.ScreenSaver --object-path /ScreenSaver --xml
+     KWin serves it through kscreenlocker's library and ships no XML of it. Kept: the lock state and its
+     signal (FR-59), and Lock for the selftest's `locked` control. -->
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.freedesktop.ScreenSaver">
+    <signal name="ActiveChanged">
+      <arg type="b"/>
+    </signal>
+    <method name="Lock"/>
+    <method name="GetActive">
+      <arg direction="out" type="b"/>
+    </method>
+  </interface>
+</node>

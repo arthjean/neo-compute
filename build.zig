@@ -674,6 +674,11 @@ const local_protocol_files = [_][]const u8{
     "bindings/linux/introspected/org.freedesktop.DBus.Monitoring.xml",
     "bindings/linux/introspected/org.kde.KWin.EIS.RemoteDesktop.xml",
     "bindings/linux/introspected/org.freedesktop.systemd1.Manager.xml",
+    "bindings/linux/introspected/org.kde.kwin.Scripting.xml",
+    "bindings/linux/introspected/org.freedesktop.ScreenSaver.xml",
+    "bindings/linux/introspected/org.kde.kglobalaccel.Component.xml",
+    "bindings/linux/introspected/org.freedesktop.a11y.PointerLocator.xml",
+    "src/backend/linux/kde/protocol/org.neocompute.KWin1.xml",
     "src/backend/linux/gnome/extension/org.neocompute.Shell1.xml",
     "src/backend/linux/gnome/extension/org.neocompute.Shell1.Test.xml",
 };
@@ -713,6 +718,8 @@ const Protocols = struct {
         r.addPrefixedDirectoryArg("introspected=", b.path("bindings/linux/introspected"));
         // The interfaces neo-compute's own GNOME extension publishes.
         r.addPrefixedDirectoryArg("neocompute=", b.path("src/backend/linux/gnome/extension"));
+        // The channel of neo-compute's own KWin script (EP-027).
+        r.addPrefixedDirectoryArg("neocompute_kde=", b.path("src/backend/linux/kde/protocol"));
         // A directory argument is tracked by its path, not by what it
         // holds: the files protogen reads from the repository are inputs
         // too, or an edited interface keeps its old generated code.
@@ -759,14 +766,26 @@ fn addLinuxSession(b: *std.Build, server: *std.Build.Step.Compile, test_step: *s
     const mod = b.createModule(.{ .root_source_file = b.path("tools/linux-session/main.zig"), .target = b.graph.host, .optimize = .Debug });
     const tool = b.addExecutable(.{ .name = "linux-session", .root_module = mod });
     b.installArtifact(tool);
+    // The agent of the kde-vm bench, run in the VM's Plasma session (US-129).
+    const agent = b.addExecutable(.{ .name = "vm-agent", .root_module = b.createModule(.{ .root_source_file = b.path("tools/linux-session/vm_agent.zig"), .target = b.graph.host, .optimize = .Debug }) });
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
+    run.addArg("--vm-agent");
+    run.addArtifactArg(agent);
     run.addArgs(&.{ "--log-dir", ".zig-cache/linux-session", "--server" });
     run.addArtifactArg(server);
     run.addPassthruArgs();
     run.has_side_effects = true;
     run.stdio = .inherit;
     b.step("session", "Run a command or neo-compute in a headless session isolated from the real one").dependOn(&run.step);
+    // `zig build vm-image -- kde`: the kde-vm bench's base image (US-129).
+    const image = b.addRunArtifact(tool);
+    image.setCwd(b.path("."));
+    image.addArgs(&.{ "--log-dir", ".zig-cache/linux-session", "vm-image" });
+    image.addPassthruArgs();
+    image.has_side_effects = true;
+    image.stdio = .inherit;
+    b.step("vm-image", "Build the base image of the kde-vm bench (downloads the pinned Fedora Cloud image once)").dependOn(&image.step);
 
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod, .filters = filters })).step);
     // The launcher against real sessions: witness, start timeout, socket

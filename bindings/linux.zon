@@ -11,7 +11,24 @@
         .{
             .source = "wayland",
             .file = "protocol/wayland.xml",
-            .interfaces = .{ "wl_display", "wl_registry", "wl_callback", "wl_compositor", "wl_surface", "wl_shm", "wl_shm_pool", "wl_buffer" },
+            .interfaces = .{ "wl_display", "wl_registry", "wl_callback", "wl_compositor", "wl_surface", "wl_shm", "wl_shm_pool", "wl_buffer", "wl_region", "wl_seat", "wl_pointer", "wl_output" },
+        },
+        // EP-027 (US-108): the clipboard without focus and the control label
+        // under KDE.
+        .{
+            .source = "wayland_protocols",
+            .file = "staging/ext-data-control/ext-data-control-v1.xml",
+            .interfaces = .{ "ext_data_control_manager_v1", "ext_data_control_device_v1", "ext_data_control_source_v1", "ext_data_control_offer_v1" },
+        },
+        .{
+            .source = "wayland_protocols",
+            .file = "stable/xdg-shell/xdg-shell.xml",
+            .interfaces = .{"xdg_popup"},
+        },
+        .{
+            .source = "wlr_protocols",
+            .file = "unstable/wlr-layer-shell-unstable-v1.xml",
+            .interfaces = .{ "zwlr_layer_shell_v1", "zwlr_layer_surface_v1" },
         },
     },
     .ei = .{
@@ -209,6 +226,50 @@
             .file = "org.kde.KWin.EIS.RemoteDesktop.xml",
             .interface = "org.kde.KWin.EIS.RemoteDesktop",
             .members = .{ "connectToEIS", "disconnect" },
+        },
+        // EP-027: the persistent KWin script (US-106), its channel, the
+        // screen lock (US-107) and ScreenShot2 (US-108).
+        .{
+            .source = "introspected",
+            .file = "org.kde.kwin.Scripting.xml",
+            .interface = "org.kde.kwin.Scripting",
+            .members = .{ "loadScript", "isScriptLoaded", "unloadScript" },
+        },
+        .{
+            .source = "kwin_scripting",
+            .file = "src/scripting/org.kde.kwin.Script.xml",
+            .interface = "org.kde.kwin.Script",
+            .members = .{ "run", "stop" },
+        },
+        .{
+            .source = "neocompute_kde",
+            .file = "org.neocompute.KWin1.xml",
+            .interface = "org.neocompute.KWin1",
+            .members = .{ "Next", "Event" },
+        },
+        .{
+            .source = "introspected",
+            .file = "org.freedesktop.ScreenSaver.xml",
+            .interface = "org.freedesktop.ScreenSaver",
+            .members = .{ "GetActive", "ActiveChanged", "Lock" },
+        },
+        .{
+            .source = "introspected",
+            .file = "org.freedesktop.a11y.PointerLocator.xml",
+            .interface = "org.freedesktop.a11y.PointerLocator",
+            .members = .{"QueryPointer"},
+        },
+        .{
+            .source = "introspected",
+            .file = "org.kde.kglobalaccel.Component.xml",
+            .interface = "org.kde.kglobalaccel.Component",
+            .members = .{"globalShortcutPressed"},
+        },
+        .{
+            .source = "kwin_screenshot",
+            .file = "src/plugins/screenshot/org.kde.KWin.ScreenShot2.xml",
+            .interface = "org.kde.KWin.ScreenShot2",
+            .members = .{ "CaptureScreen", "CaptureWindow" },
         },
     },
 }

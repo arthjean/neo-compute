@@ -186,6 +186,10 @@ pub const Snapshot = struct {
     /// A Firefox window that exposes only its frame: its accessibility is
     /// off (`accessibility.force_disabled`, US-025).
     firefox_no_tree: bool = false,
+    /// A Chromium or Electron window whose frame has only null children: it
+    /// was started without accessibility (US-113, audit 5.2), and only a
+    /// new start builds its tree.
+    chromium_no_a11y: bool = false,
     web_text: WebText = .not_requested,
     /// Vertical scroll position of the web document, when its text was read.
     page: ?Page = null,

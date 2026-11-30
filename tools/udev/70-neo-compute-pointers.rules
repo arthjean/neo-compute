@@ -1,0 +1,6 @@
+# neo-compute, --physical-input evdev (decision 0014, P2 and P3): read access
+# to mice and touchpads only, for the user of the local session in front
+# (systemd-logind's uaccess), never to a device that is a keyboard. The
+# server also refuses any node that reports letter keys.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_TOUCHPAD}=="1", TAG+="uaccess"

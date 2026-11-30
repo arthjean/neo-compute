@@ -1,0 +1,16 @@
+<!-- Introspection of org.freedesktop.a11y.Manager /org/freedesktop/a11y/Manager, recorded from kwin_wayland 6.8.3
+     (`zig build session -- kde`):
+     gdbus introspect --session --dest org.freedesktop.a11y.Manager --object-path /org/freedesktop/a11y/Manager --xml
+     KWin serves it from C++ and ships no XML of it. Kept: the pointer locator, which any client may call (audit 4.2).
+     The KeyboardMonitor of the same object is Orca's, never this server's (decision 0014, D5). -->
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.freedesktop.a11y.PointerLocator">
+    <method name="QueryPointer">
+      <arg direction="out" type="a{sv}" name="app_data"/>
+      <arg direction="out" type="d" name="rel_x"/>
+      <arg direction="out" type="d" name="rel_y"/>
+    </method>
+  </interface>
+</node>

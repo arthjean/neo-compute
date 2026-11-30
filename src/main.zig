@@ -32,6 +32,7 @@ pub const Server = mcp.Server(Backend, tools.all);
 const usage =
     \\usage: neo-compute [serve] [--trace] [--screenshot-size 1024..1920] [--mode a11y|vision|background]
     \\                   [--policy FILE] [--rearm-key COMBO] [--capture auto|gdi] [--no-indicator]
+    \\                   [--physical-input evdev]   (Linux: read the mice and touchpads of /dev/input)
     \\       neo-compute bench <all|transport|diff|capture|capture-gdi|snapshot|screenshot|window_list|ui_tree|settle|marks|bg-act|bg-settle|bg-capture|APP>
     \\                         [--iterations N] [--check BASELINE.json] [--write-baseline FILE] [--capture auto|gdi]
     \\       neo-compute selftest [--capture auto|gdi] [--real-session]
@@ -44,6 +45,7 @@ const usage =
     \\                            [window|show|launch|notepad|calculator|settings|explorer|chrome|vscode]...
     \\       neo-compute events-probe [window|notepad|calculator|settings|explorer|chrome|vscode|churn]...
     \\       neo-compute occlusion-probe [chrome|vscode|wpf|a23|durable|flush|flush=NAME|pending]... [reps=N] [sit=visible|covered|strip|other_display|minimized]
+    \\       neo-compute occlusion-probe linux [reps=N]
     \\       neo-compute --version
     \\
 ;
@@ -73,6 +75,9 @@ pub fn main(init: std.process.Init) !u8 {
     // before any thread and before any filter, for the server and its
     // selftest alone.
     if (@hasDecl(Backend, "startLauncher") and launchesApps(args)) Backend.startLauncher(init.environ_map);
+    // US-107 (P9): under KDE, the release guardian of the EI input, forked
+    // the same way.
+    if (@hasDecl(Backend, "startGuardian") and launchesApps(args)) Backend.startGuardian(init.environ_map);
     if (args.len > 1 and std.mem.eql(u8, args[1], "bench")) return benchCommand(init, args[2..]);
     if (args.len > 1 and std.mem.eql(u8, args[1], "selftest")) {
         // P5 (US-081): under Linux, `--real-session` lets Arthur run it on
@@ -167,6 +172,13 @@ pub fn main(init: std.process.Init) !u8 {
         defer stderr.interface.flush() catch {};
         return Backend.tokenProbe(init.gpa, init.io, init.environ_map, &stderr.interface, args[2..]);
     }
+    // US-105: what KWin gives this server without a dialog (A27, A28, A41), on stderr.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "kde-probe") and @hasDecl(Backend, "kdeProbe")) {
+        var err_buf: [4096]u8 = undefined;
+        var stderr = std.Io.File.stderr().writerStreaming(init.io, &err_buf);
+        defer stderr.interface.flush() catch {};
+        return Backend.kdeProbe(init.gpa, init.io, init.environ_map, &stderr.interface, args[2..]);
+    }
     // Started by selftest only: a still window of another process (US-032 wait CPU).
     if (args.len > 1 and std.mem.eql(u8, args[1], "selftest-still") and @hasDecl(Backend, "stillWindow")) return Backend.stillWindow(args[2..]);
 
@@ -176,6 +188,7 @@ pub fn main(init: std.process.Init) !u8 {
     var policy_path: ?[]const u8 = null;
     var rearm: ?keys.Combo = null;
     var indicator = true;
+    var physical_evdev = false;
     var i: usize = 1;
     if (i < args.len and std.mem.eql(u8, args[i], "serve")) i += 1;
     while (i < args.len) : (i += 1) {
@@ -221,6 +234,16 @@ pub fn main(init: std.process.Init) !u8 {
             i += 1;
         } else if (std.mem.eql(u8, a, "--no-indicator")) {
             indicator = false;
+        } else if (std.mem.eql(u8, a, "--physical-input")) {
+            // P2, P3: the kill switch reads the user's mice and touchpads,
+            // never a keyboard. Only a backend that reads them accepts it.
+            const v = if (i + 1 < args.len) args[i + 1] else "";
+            if (!std.mem.eql(u8, v, "evdev") or !@hasDecl(Backend, "setPhysicalInput")) {
+                std.debug.print("neo-compute: --physical-input takes evdev, under Linux only\n", .{});
+                return 2;
+            }
+            physical_evdev = true;
+            i += 1;
         } else if (std.mem.eql(u8, a, "--version")) {
             std.debug.print("{s} {s}\n", .{ mcp.server_name, mcp.server_version });
             return 0;
@@ -229,10 +252,10 @@ pub fn main(init: std.process.Init) !u8 {
             return 2;
         }
     }
-    return serve(init, .{ .trace = trace, .screenshot_size = screenshot_size, .mode = mode }, policy_path, rearm, indicator);
+    return serve(init, .{ .trace = trace, .screenshot_size = screenshot_size, .mode = mode }, policy_path, rearm, indicator, physical_evdev);
 }
 
-fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, rearm_arg: ?keys.Combo, indicator: bool) !u8 {
+fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, rearm_arg: ?keys.Combo, indicator: bool, physical_evdev: bool) !u8 {
     const arena = init.arena.allocator();
     const env = init.environ_map;
     var options = base;
@@ -283,6 +306,8 @@ fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, re
     // The server of the process tests logs the fake's inputs on stderr.
     if (build_options.fake_backend) backend.trace = true;
     defer if (@hasDecl(Backend, "deinit")) backend.deinit();
+    // Before the table and the kill switch: both depend on it.
+    if (@hasDecl(Backend, "setPhysicalInput") and physical_evdev) backend.setPhysicalInput(.evdev);
     // The re-arm shortcut: --rearm-key, else the backend's default (GNOME
     // binds Ctrl+Alt+Shift+R to its screen recorder, decision 0014), else
     // Ctrl+Alt+Shift+R.

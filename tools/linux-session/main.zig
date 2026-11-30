@@ -14,6 +14,7 @@ const posix = std.posix;
 const proc = @import("proc.zig");
 const session = @import("session.zig");
 const control = @import("control.zig");
+const vm = @import("vm.zig");
 const Session = session.Session;
 const Family = session.Family;
 
@@ -24,12 +25,15 @@ const usage =
     \\       linux-session [options] exec <id> -- <commande...>
     \\       linux-session [options] stop <id>
     \\       linux-session [options] cycles <famille> <n>
-    \\familles : gnome, kde, sway, labwc
+    \\       linux-session [options] kde-vm exec -- <commande...>
+    \\       linux-session [options] vm-image kde
+    \\familles : gnome, kde, sway, labwc ; kde-vm : une session Plasma complète dans une VM (US-129)
     \\options : --server <neo-compute>    le serveur des formes sans exec
     \\          --log-dir <dossier>       journaux (défaut : $XDG_CACHE_HOME/neo-compute/linux-session)
     \\          --runtime-parent <dossier> parent du dossier d'exécution (défaut : /run/user/<uid>)
     \\          --start-timeout-ms <n>    délai de démarrage (défaut : 30000)
     \\          --test-compositor <cmd>   tests du lanceur : remplace la commande du compositeur
+    \\          --vm-agent <binaire>      kde-vm : l'agent lancé dans la VM (zig build session le passe)
     \\
 ;
 
@@ -71,6 +75,7 @@ fn takeSignal() u32 {
 const Opts = struct {
     session: session.Options,
     server: ?[]const u8 = null,
+    vm_agent: ?[]const u8 = null,
     /// The options as given, for a launcher that starts itself again.
     raw: []const []const u8,
 };
@@ -95,6 +100,8 @@ pub fn main(init: std.process.Init) !u8 {
         const v = args[i + 1];
         if (std.mem.eql(u8, flag, "--server")) {
             opts.server = v;
+        } else if (std.mem.eql(u8, flag, "--vm-agent")) {
+            opts.vm_agent = v;
         } else if (std.mem.eql(u8, flag, "--log-dir")) {
             opts.session.log_root = v;
         } else if (std.mem.eql(u8, flag, "--runtime-parent")) {
@@ -113,12 +120,29 @@ pub fn main(init: std.process.Init) !u8 {
     // elsewhere.
     opts.session.log_root = try absolute(a, init.io, opts.session.log_root);
     if (opts.server) |s| opts.server = try absolute(a, init.io, s);
+    if (opts.vm_agent) |s| opts.vm_agent = try absolute(a, init.io, s);
     opts.raw = try rawOptions(a, opts);
     const rest = args[i..];
     if (rest.len == 0) return fail("{s}", .{usage});
 
     installSignals();
     const verb = rest[0];
+    if (std.mem.eql(u8, verb, "vm-image")) {
+        if (rest.len != 2 or !std.mem.eql(u8, rest[1], "kde")) return fail("vm-image attend la famille kde", .{});
+        return vm.buildImage(a, init.io, env, try std.process.currentPathAlloc(init.io, a), &aborting);
+    }
+    if (std.mem.eql(u8, verb, "kde-vm")) {
+        var vm_argv: std.ArrayList([]const u8) = .empty;
+        if (rest.len >= 2 and std.mem.eql(u8, rest[1], "exec")) {
+            if (rest.len < 4 or !std.mem.eql(u8, rest[2], "--")) return fail("{s}", .{usage});
+            for (rest[3..]) |x| try vm_argv.append(a, x);
+        } else {
+            const server = opts.server orelse return fail("--server <neo-compute> est requis pour lancer neo-compute dans la VM", .{});
+            try vm_argv.append(a, server);
+            for (rest[1..]) |x| try vm_argv.append(a, x);
+        }
+        return vm.oneShot(a, init.io, env, .{ .log_root = opts.session.log_root, .agent = opts.vm_agent, .start_timeout_ms = @max(opts.session.start_timeout_ms, 120_000) }, vm_argv.items, &aborting, signal_pipe[0], &takeSignal);
+    }
     if (std.mem.eql(u8, verb, "start")) {
         if (rest.len != 2) return fail("{s}", .{usage});
         const family = parseFamily(rest[1]) orelse return fail("famille inconnue {s}\n{s}", .{ rest[1], usage });
@@ -449,4 +473,6 @@ test {
     _ = proc;
     _ = control;
     _ = @import("witness.zig");
+    _ = @import("vm.zig");
+    _ = @import("vsock.zig");
 }

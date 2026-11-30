@@ -73,10 +73,10 @@
     {
       "id": "EP-027",
       "title": "KDE Plasma",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
-      "stories_total": 5,
-      "stories_done": 0
+      "stories_total": 7,
+      "stories_done": 7
     },
     {
       "id": "EP-028",
@@ -89,7 +89,7 @@
     {
       "id": "EP-029",
       "title": "Chromium et Electron sous Linux",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "stories_total": 2,
       "stories_done": 0
@@ -714,21 +714,21 @@
       "id": "US-105",
       "title": "Sonde A27, A28 et A41 sur une vraie session Plasma",
       "epic": "EP-027",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
         "US-080"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-30",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30"
     },
     {
       "id": "US-106",
       "title": "Script KWin persistant : fenêtres, empilement, garde, pointeur",
       "epic": "EP-027",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "L",
       "blocked_by": [
@@ -736,15 +736,15 @@
         "US-081",
         "US-105"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-30",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30"
     },
     {
       "id": "US-107",
       "title": "Entrée par EIS, relâchement et kill switch sous KDE",
       "epic": "EP-027",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
@@ -753,30 +753,30 @@
         "US-076",
         "US-106"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-30",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30"
     },
     {
       "id": "US-108",
       "title": "Capture ScreenShot2, presse-papiers et libellé sous KDE",
       "epic": "EP-027",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
         "US-079",
         "US-106"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-30",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30"
     },
     {
       "id": "US-109",
       "title": "Mode arrière-plan sous KDE",
       "epic": "EP-027",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
@@ -785,9 +785,39 @@
         "US-108",
         "US-114"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-11-30",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30"
+    },
+    {
+      "id": "US-129",
+      "title": "Banc VM d'une session Plasma complète",
+      "epic": "EP-027",
+      "status": "DONE",
+      "priority": "P1",
+      "size": "L",
+      "blocked_by": [
+        "US-075",
+        "US-105"
+      ],
+      "started_at": "2026-11-30",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30"
+    },
+    {
+      "id": "US-130",
+      "title": "Source physique exacte sous KDE par evdev",
+      "epic": "EP-027",
+      "status": "DONE",
+      "priority": "P1",
+      "size": "L",
+      "blocked_by": [
+        "US-121",
+        "US-129"
+      ],
+      "started_at": "2026-11-30",
+      "completed_at": "2026-11-30",
+      "reviewed_at": "2026-11-30"
     },
     {
       "id": "US-110",
@@ -892,14 +922,14 @@
       "id": "US-113",
       "title": "Accessibilité de Chromium et Electron au lancement",
       "epic": "EP-029",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "size": "S",
       "blocked_by": [
         "US-086",
         "US-099"
       ],
-      "started_at": null,
+      "started_at": "2026-11-30",
       "completed_at": null,
       "reviewed_at": null
     },
@@ -907,14 +937,14 @@
       "id": "US-114",
       "title": "Sonde A31 : Chromium recouvert sous GNOME",
       "epic": "EP-029",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
         "US-096",
         "US-113"
       ],
-      "started_at": null,
+      "started_at": "2026-11-30",
       "completed_at": null,
       "reviewed_at": null
     },

@@ -787,6 +787,7 @@ pub fn Server(comptime Backend: type, comptime tools: anytype) type {
                 .mode = @tagName(self.options.mode),
                 .guard = seen,
                 .guard_late = late,
+                .rearm_refused = self.control.refused_rearms.swap(0, .acq_rel),
                 .target = ctx.target,
                 .duration_ns = @intCast(@max(timing.now(self.io) - started, 0)),
                 .result = result,

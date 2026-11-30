@@ -251,6 +251,22 @@ test "the kill switch cancels hold_key, releases it and pauses actions until the
     try testing.expect(!isError(try h.call("left_click", "{\"coordinate\":[10,10],\"observe\":\"none\"}")));
 }
 
+test "a lock during an action answers it, releases what it held and does not pause (FR-59)" {
+    var h: Harness = .{};
+    h.init(testing.allocator);
+    defer h.deinit();
+    h.backend.startKillSwitch(&h.server.control, undefined);
+    h.backend.interrupt_on_press = true;
+    h.out.clearRetainingCapacity();
+    const held = try h.call("hold_key", "{\"text\":\"shift\",\"duration\":30}");
+    // Answered, with the reason, not dropped as a client's cancellation.
+    try testing.expect(isError(held));
+    try testing.expectEqualStrings(control.paused_message, text(held));
+    try testing.expectEqual(@as(u32, 0), h.backend.held);
+    try testing.expect(!h.server.control.isPaused());
+    try testing.expect(!isError(try h.call("left_click", "{\"coordinate\":[10,10],\"observe\":\"none\"}")));
+}
+
 test "the kill switch does nothing outside an action" {
     var h: Harness = .{};
     h.init(testing.allocator);
@@ -324,6 +340,28 @@ test "every tool call is audited with its target and level, typed text only as a
         try testing.expect(std.mem.endsWith(u8, line, result));
     }
     try testing.expectEqual(@as(?[]const u8, null), lines.next());
+}
+
+test "a refused re-arm is written on the next call's audit line, once (P2, P3)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var log: audit.Audit = .{ .io = testing.io, .dir = tmp.dir };
+    defer if (log.file) |f| f.close(testing.io);
+    var h: Harness = .{};
+    deskHarness(&h, .{ .audit = &log });
+    defer h.deinit();
+    // The kill switch's thread refused two clicks on the paused label.
+    h.server.control.pause();
+    _ = h.server.control.refused_rearms.fetchAdd(2, .acq_rel);
+    _ = try h.call("left_click", "{\"coordinate\":[100,100]}");
+    _ = try h.call("left_click", "{\"coordinate\":[100,100]}");
+    var buf: [4096]u8 = undefined;
+    const data = try tmp.dir.readFile(testing.io, audit.file_name, &buf);
+    var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, data, "\n"), '\n');
+    const first = lines.next().?;
+    try expectContains(first, "\"result\":\"paused\"");
+    try expectContains(first, ",\"rearm_refused\":2");
+    try testing.expect(std.mem.indexOf(u8, lines.next().?, "rearm_refused") == null);
 }
 
 test "an audit write failure never blocks the tool" {

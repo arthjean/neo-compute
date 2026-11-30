@@ -94,6 +94,8 @@ pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Wri
         backend.writeCapabilities(log) catch {};
     }
     const family = env.get("NC_SESSION") orelse "";
+    if (std.mem.eql(u8, family, "kde")) return @import("../kde/selftest_kde_background.zig").run(gpa, io, env, log, false);
+    if (std.mem.eql(u8, family, "kde-vm") and @import("input_probe.zig").inVmBench()) return @import("../kde/selftest_kde_background.zig").run(gpa, io, env, log, true);
     if (!std.mem.eql(u8, family, "gnome")) {
         r.fail("platform", "the background selftest runs in a gnome test session of tools/linux-session (zig build session -- gnome selftest --background); NC_SESSION is `{s}`", .{family});
         return r.failed;

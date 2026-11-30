@@ -1,0 +1,11 @@
+[Unit]
+Description=neo-compute kde-vm bench agent
+After=plasma-workspace.target
+ConditionPathExists=/opt/nc-agent/vm-agent
+
+[Service]
+ExecStart=/opt/nc-agent/vm-agent
+Restart=on-failure
+
+[Install]
+WantedBy=plasma-workspace.target

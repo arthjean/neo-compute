@@ -128,6 +128,57 @@ test "a ui_act under a covered Chromium page's web document says delivered, effe
     }
 }
 
+test "US-114: a covered Chromium window of a Linux session is judged as under Windows, unless its client draws while covered" {
+    // Covered without a stream, Mutter's measures match Windows': the
+    // tree one action behind (1 of 10 effects shown, 8 of 10 reads behind
+    // the truth). The Linux executable's name changes nothing.
+    {
+        var f: Fixture = .{};
+        try f.init(covered("chrome"), .{ .mode = .background });
+        defer f.deinit();
+        const text = t.text(try f.act("role:checkbox recevoir", "toggle", null));
+        try t.expectContains(std.mem.sliceTo(text, '\n'), unverifiable);
+        try testing.expect(std.mem.endsWith(u8, text, "\n" ++ a11y.frozen_covered));
+    }
+    // A window capture stream of it under way (GNOME), or KWin: 10 of 10
+    // effects shown, the page's counter moving. Its tree is current: a
+    // verdict stands, and no frozen line.
+    {
+        var f: Fixture = .{};
+        try f.init(covered("chrome"), .{ .mode = .background });
+        defer f.deinit();
+        f.h.backend.draws_covered_windows = &.{0x1a2b};
+        f.h.backend.ui_lag = false;
+        const text = t.text(try f.act("role:checkbox recevoir", "toggle", null));
+        try t.expectContains(std.mem.sliceTo(text, '\n'), "vérifié (");
+        try testing.expect(std.mem.indexOf(u8, text, unverifiable) == null);
+        try testing.expect(std.mem.indexOf(u8, text, a11y.frozen_covered) == null);
+        const tree = try f.tree();
+        try t.expectContains(std.mem.sliceTo(tree, '\n'), "{occluded}");
+        try testing.expect(std.mem.indexOf(u8, tree, a11y.frozen_covered) == null);
+    }
+}
+
+test "US-114: a minimized Chromium window lags where the backend measured it, not under the Windows rule" {
+    inline for (.{ false, true }) |lags| {
+        var f: Fixture = .{};
+        var desk = visible("chrome");
+        desk[1].minimized = true;
+        try f.init(desk, .{ .mode = .background });
+        defer f.deinit();
+        f.h.backend.minimized_lags = lags;
+        const text = t.text(try f.act("role:checkbox recevoir", "toggle", null));
+        if (lags) {
+            // Linux: delivered, effect unknown, with the minimized line.
+            try t.expectContains(std.mem.sliceTo(text, '\n'), unverifiable);
+            try testing.expect(std.mem.endsWith(u8, text, "\n" ++ a11y.frozen_minimized));
+        } else {
+            // Windows: unchanged, the read-back decides.
+            try testing.expect(std.mem.indexOf(u8, text, unverifiable) == null);
+        }
+    }
+}
+
 test "on that tree a verdict would be wrong: a toggle reads back the state before it" {
     // In view, with the same one-action lag, the read-back denies an
     // action that worked: what US-066 keeps from the model on a covered page.

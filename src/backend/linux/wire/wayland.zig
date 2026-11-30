@@ -83,6 +83,9 @@ pub const ProtocolError = struct {
     }
 };
 
+/// The first id of the compositor's own objects (wayland-util.h).
+const server_id_base: u32 = 0xff000000;
+
 const Slot = struct {
     iface: ?*const Interface = null,
     /// Destroyed by a request, its id not yet released by delete_id: its
@@ -100,6 +103,9 @@ pub const Connection = struct {
     fd: i32 = -1,
     /// Client objects by id - 1 (wl_display is id 1).
     objects: std.ArrayList(Slot) = .empty,
+    /// Objects the compositor created (ids from 0xff000000, an event's
+    /// new_id: ext_data_control_offer_v1), claimed as their event is read.
+    server_objects: std.AutoHashMapUnmanaged(u32, Slot) = .empty,
     /// Released ids, reused last first.
     free_ids: std.ArrayList(u32) = .empty,
     rx: std.ArrayList(u8) = .empty,
@@ -139,6 +145,7 @@ pub const Connection = struct {
     pub fn deinit(c: *Connection) void {
         c.close();
         c.objects.deinit(c.gpa);
+        c.server_objects.deinit(c.gpa);
         c.free_ids.deinit(c.gpa);
         c.rx.deinit(c.gpa);
         c.rx_fds.deinit(c.gpa);
@@ -171,6 +178,7 @@ pub const Connection = struct {
     }
 
     fn slot(c: *Connection, id: u32) ?*Slot {
+        if (id >= server_id_base) return c.server_objects.getPtr(id);
         if (id == 0 or id > c.objects.items.len) return null;
         const s = &c.objects.items[id - 1];
         return if (s.iface != null) s else null;
@@ -305,6 +313,12 @@ pub const Connection = struct {
             c.rx.replaceRangeAssumeCapacity(0, size, &.{});
             c.rx_fds.replaceRangeAssumeCapacity(0, nfds, &.{});
             const q: Queued = .{ .object = object, .iface = iface, .opcode = opcode, .bytes = bytes, .fds = fds };
+            // The objects this event creates take the events that follow
+            // it in the same read.
+            c.claimServerIds(q) catch |e| {
+                c.freeQueued(q);
+                return e;
+            };
             if (object == display_id) {
                 defer c.freeQueued(q);
                 try c.displayEvent(q);
@@ -362,6 +376,32 @@ pub const Connection = struct {
         if (pos != b.len) return error.Malformed;
     }
 
+    /// Registers each new_id of event `q`, a compositor's object.
+    fn claimServerIds(c: *Connection, q: Queued) Error!void {
+        const specs = q.iface.events[q.opcode].args;
+        var has = false;
+        for (specs) |a| has = has or a.kind == .new_id;
+        if (!has) return;
+        var pos: usize = 8;
+        const b = q.bytes;
+        for (specs) |spec| switch (spec.kind) {
+            .int, .uint, .fixed, .object => _ = try word(b, &pos),
+            .new_id => {
+                const id = try word(b, &pos);
+                if (id < server_id_base) return c.malformed("an event's new id below the compositor's range");
+                try c.server_objects.put(c.gpa, id, .{ .iface = findInterface(spec.interface orelse return error.Malformed) orelse return c.malformed("an event creates an object of an unknown interface") });
+            },
+            .string, .array => {
+                const len = try word(b, &pos);
+                const padded = std.mem.alignForward(usize, len, 4);
+                if (padded > b.len - pos) return error.Malformed;
+                pos += padded;
+            },
+            .fd => {},
+            else => return error.Malformed,
+        };
+    }
+
     fn word(b: []const u8, pos: *usize) Error!u32 {
         if (b.len - pos.* < 4) return error.Malformed;
         const v = std.mem.readInt(u32, b[pos.*..][0..4], .little);
@@ -399,6 +439,11 @@ pub const Connection = struct {
     /// This client destroys `id`: its id is reused once the compositor's
     /// delete_id came, as libwayland does.
     fn destroyObject(c: *Connection, id: u32) Error!void {
+        // A compositor's object is gone once this client destroys it.
+        if (id >= server_id_base) {
+            _ = c.server_objects.remove(id);
+            return;
+        }
         const s = &c.objects.items[id - 1];
         if (s.deleted) try c.release(id) else s.zombie = true;
     }

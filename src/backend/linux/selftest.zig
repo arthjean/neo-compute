@@ -42,6 +42,9 @@ const Environ = std.process.Environ;
 pub const Report = struct {
     log: *std.Io.Writer,
     failed: ?[]const u8 = null,
+    /// Rendering budgets are judged; not in the `kde-vm` bench, whose
+    /// rendering is software (US-129): its controls write their measures.
+    budgets: bool = true,
 
     pub fn ok(self: *Report, name: []const u8, comptime f: []const u8, args: anytype) void {
         self.log.print("selftest: {s} ok (" ++ f ++ ")\n", .{name} ++ args) catch {};
@@ -78,6 +81,8 @@ pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Wri
     // A test session of tools/linux-session, or Arthur's own with
     // `--real-session` (P5).
     const runtime = env.get("XDG_RUNTIME_DIR") orelse "";
+    // US-129: a full Plasma session in a VM of the launcher.
+    const vm = !real_session and std.mem.eql(u8, env.get("NC_SESSION") orelse "", "kde-vm") and @import("gnome/input_probe.zig").inVmBench();
     const family = if (real_session) switch (detected.family) {
         .gnome => Family.gnome,
         .kde => Family.kde,
@@ -86,11 +91,11 @@ pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Wri
             r.fail("platform", "no supported compositor found on this session", .{});
             return r.failed;
         },
-    } else std.meta.stringToEnum(Family, env.get("NC_SESSION") orelse "") orelse {
-        r.fail("platform", "not a test session: run it through `zig build session -- <gnome|kde|sway|labwc> selftest`", .{});
+    } else if (vm) Family.kde else std.meta.stringToEnum(Family, env.get("NC_SESSION") orelse "") orelse {
+        r.fail("platform", "not a test session: run it through `zig build session -- <gnome|kde|sway|labwc|kde-vm> selftest`", .{});
         return r.failed;
     };
-    if (!real_session and std.mem.indexOf(u8, runtime, "/nc-") == null) {
+    if (!real_session and !vm and std.mem.indexOf(u8, runtime, "/nc-") == null) {
         r.fail("platform", "XDG_RUNTIME_DIR is not a test session's: refused", .{});
         return r.failed;
     }
@@ -98,12 +103,18 @@ pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Wri
     defer if (lib) |l| {
         _ = std.c.dlclose(l.handle);
     };
-    log.print("selftest: session {t}{s}\n", .{ family, if (real_session) " (real session)" else "" }) catch {};
+    log.print("selftest: session {t}{s}\n", .{ family, if (real_session) " (real session)" else if (vm) " (kde-vm: full Plasma session in a VM, physical input through QEMU)" else "" }) catch {};
+    r.budgets = !vm;
 
     dbusControl(&r, gpa, env, family);
     waylandControl(&r, gpa, env, family);
     eiControl(&r, gpa, io, env, family, if (lib) |*l| l else null);
     if (family == .gnome) gnomeControls(&r, gpa, io, env, real_session);
+    if (family == .kde and !real_session) {
+        @import("kde/selftest_kde.zig").controls(&r, gpa, io, env);
+        @import("kde/selftest_kde_image.zig").controls(&r, gpa, io, env);
+        @import("kde/selftest_kde_input.zig").controls(&r, gpa, io, env, vm);
+    }
     return r.failed;
 }
 
@@ -133,6 +144,10 @@ fn gnomeControls(r: *Report, gpa: Allocator, io: std.Io, env: *const Environ.Map
     // US-124), then ScreenCast's capture, the clipboard and the stop of
     // the sharing (US-097, US-098).
     @import("common/selftest_launch.zig").controls(r, gpa, io, env, real_session);
+    // US-113: Chromium and Electron started with their accessibility on.
+    if (real_session) {
+        for ([_][]const u8{ "chromium-a11y", "chromium-no-a11y", "chromium-running", "electron-a11y" }) |name| r.skip(name, "real session: Chrome and Cursor stay in test sessions", .{});
+    } else @import("common/selftest_chromium.zig").controls(r, gpa, io, env);
     if (real_session) {
         for ([_][]const u8{ "screencast", "screencast-window", "screencast-password", "clipboard", "screencast-stopped" } ++ @import("gnome/selftest_image.zig").names) |name| r.skip(name, "real session: the fixtures stay in test sessions", .{});
     } else capture_selftest.controls(r, gpa, io, env);

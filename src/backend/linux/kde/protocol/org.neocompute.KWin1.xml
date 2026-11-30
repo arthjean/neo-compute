@@ -1,0 +1,22 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!-- The channel between neo-compute and its KWin script (US-106): the
+     server exports this object on its own connection, and the script it
+     loaded calls it. The server answers only the unique name that owns
+     org.kde.KWin. -->
+<node>
+  <interface name="org.neocompute.KWin1">
+    <!-- The long poll: the result of the previous command (JSON, empty
+         at the first call), answered with the next command (JSON), or
+         with an empty object after a second without one. -->
+    <method name="Next">
+      <arg name="result" type="s" direction="in"/>
+      <arg name="command" type="s" direction="out"/>
+    </method>
+    <!-- What happened in KWin since: a window activated, the cursor
+         moved, the pause shortcut pressed (JSON). -->
+    <method name="Event">
+      <arg name="event" type="s" direction="in"/>
+    </method>
+  </interface>
+</node>

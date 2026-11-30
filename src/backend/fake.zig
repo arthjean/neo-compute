@@ -231,6 +231,7 @@ pub const Fake = struct {
     ui_web_pending: bool = false,
     /// A Firefox window with its accessibility off (US-025).
     ui_firefox_no_tree: bool = false,
+    ui_chromium_no_a11y: bool = false,
     /// The foreground root is modal (US-023).
     ui_modal: bool = false,
     /// Served in place of `ui_elements` when the text of a web page is
@@ -310,6 +311,12 @@ pub const Fake = struct {
     chromium_windows: []const u64 = &.{},
     /// Windows whose client the compositor suspended (GNOME, US-103).
     suspended_windows: []const u64 = &.{},
+    /// Windows whose client draws while covered (`Layer.draws_covered`,
+    /// US-114).
+    draws_covered_windows: []const u64 = &.{},
+    /// A minimized Chromium window's tree is one action behind (Linux,
+    /// US-114); off, the Windows rule.
+    minimized_lags: bool = false,
     popup_windows: []const u64 = &.{},
     layer_reads: u32 = 0,
     /// IVirtualDesktopManager answers (false: Explorer restarted, US-026).
@@ -413,6 +420,9 @@ pub const Fake = struct {
     /// Trips the kill switch on the next key press, as a physical Escape
     /// during the action would.
     trip_on_press: bool = false,
+    /// Interrupts the action on the next key press, as a lock of the
+    /// session during it does (FR-59).
+    interrupt_on_press: bool = false,
 
     // clipboard (US-035)
     /// Text content (null: no CF_UNICODETEXT) and the other formats.
@@ -572,6 +582,10 @@ pub const Fake = struct {
         if (action == .press and self.trip_on_press) if (self.control) |c| {
             self.trip_on_press = false;
             _ = c.trip();
+        };
+        if (action == .press and self.interrupt_on_press) if (self.control) |c| {
+            self.interrupt_on_press = false;
+            c.interrupt();
         };
         if (self.key_len < self.key_calls.len) {
             self.key_calls[self.key_len] = .{ .combo = combo, .action = action };
@@ -746,6 +760,10 @@ pub const Fake = struct {
     }
 
     /// The windows of `windows` that show, top first (US-059).
+    pub fn minimizedChromiumLags(self: *const Fake) bool {
+        return self.minimized_lags;
+    }
+
     pub fn windowLayers(self: *Fake, arena: std.mem.Allocator) []const display.Layer {
         self.layer_reads += 1;
         var out: std.ArrayList(display.Layer) = .empty;
@@ -759,6 +777,7 @@ pub const Fake = struct {
                 .counted = std.mem.indexOfScalar(u64, self.popup_windows, win.handle) == null,
                 .chromium = std.mem.indexOfScalar(u64, self.chromium_windows, win.handle) != null,
                 .suspended = std.mem.indexOfScalar(u64, self.suspended_windows, win.handle) != null,
+                .draws_covered = std.mem.indexOfScalar(u64, self.draws_covered_windows, win.handle) != null,
             }) catch return &.{};
         }
         return out.items;
@@ -831,7 +850,7 @@ pub const Fake = struct {
         if (window) |h| if (std.mem.indexOfScalar(u64, self.gone_buf[0..self.gone_len], h) != null) return .{ .err = "Fenêtre fermée : rappelle window_list" };
         self.ui_snapshots += 1;
         self.ui_requested = request.extra_roots.len;
-        var snap: uitree.Snapshot = .{ .window = self.ui_window, .elements = self.withChanges(arena, self.ui_elements), .partial = self.ui_partial, .desktop = self.ui_desktop, .web_pending = self.ui_web_pending, .firefox_no_tree = self.ui_firefox_no_tree };
+        var snap: uitree.Snapshot = .{ .window = self.ui_window, .elements = self.withChanges(arena, self.ui_elements), .partial = self.ui_partial, .desktop = self.ui_desktop, .web_pending = self.ui_web_pending, .firefox_no_tree = self.ui_firefox_no_tree, .chromium_no_a11y = self.ui_chromium_no_a11y };
         // Chromium's web tree is not built yet: its text is not read.
         if (request.text and !self.ui_web_pending) {
             if (self.ui_web) |web| {

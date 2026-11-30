@@ -161,6 +161,12 @@ pub const Layer = struct {
     /// The compositor suspended its client, hidden for a while: it draws
     /// nothing until it shows again (GNOME's `suspended` state, US-103).
     suspended: bool = false,
+    /// Its client keeps drawing while covered, so a covered Chromium
+    /// window's tree stays current: a window capture stream records it
+    /// (GNOME, US-114), or the compositor keeps sending it frames (KWin,
+    /// US-109). Never under Windows, whose Chromium judges its own
+    /// occlusion (US-058).
+    draws_covered: bool = false,
 };
 
 /// Whether nothing of `target` shows: each part of it on a display lies

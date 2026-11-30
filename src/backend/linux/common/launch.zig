@@ -180,9 +180,122 @@ pub fn handle(arena: Allocator, env: *const Environ.Map, bytes: []const u8, runn
         .ok => |ok| ok,
         .refused => |r| return .{ .refused = r.message(arena, e) },
     };
-    const pid = runner.spawn(arena, cmd.program, cmd.argv, e.work_dir) catch |err|
+    // US-113: a Chromium or Electron program starts with its accessibility
+    // on, unless a browser process of it already runs without: the new
+    // window would join that process and ignore its flags.
+    var argv = cmd.argv;
+    var a11y_env: []const []const u8 = &.{};
+    if (req.chromium_a11y) if (chromiumDir(arena, cmd.program)) |dir| {
+        if (runner.runningWithoutA11y(arena, dir)) return refusal(arena, "{s} tourne déjà sans accessibilité : la nouvelle fenêtre rejoint ce processus. Ferme {s} puis relance-le par app_launch.", .{ shortName(e), shortName(e) });
+        const with = arena.alloc([]const u8, argv.len + 1) catch return refusal(arena, "Lanceur : mémoire insuffisante. Aucune application lancée.", .{});
+        with[0] = argv[0];
+        with[1] = chromium_flag;
+        @memcpy(with[2..], argv[1..]);
+        argv = with;
+        a11y_env = &.{chromium_env};
+    };
+    const pid = runner.spawn(arena, cmd.program, argv, e.work_dir, a11y_env) catch |err|
         return refusal(arena, "Lancement de {s} impossible ({t}) : vérifie que l'application est installée.", .{ if (e.name.len > 0) e.name else e.id, err });
     return .{ .launched = .{ .pid = pid, .scope = runner.place(arena, e.appId(), pid) } };
+}
+
+// ---------------------------------------------------------------- Chromium
+
+/// US-113: what turns a Chromium or Electron application's tree on.
+pub const chromium_flag = "--force-renderer-accessibility";
+pub const chromium_env = "ACCESSIBILITY_ENABLED=1";
+
+/// The directory of a Chromium or Electron program: the one of its real
+/// path, when `resources.pak` or `chrome_100_percent.pak` lies there (A46:
+/// Chrome's wrapper script, Helium's, Cursor's executable).
+pub fn chromiumDir(arena: Allocator, program: []const u8) ?[]const u8 {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path_z = arena.dupeSentinel(u8, program, 0) catch return null;
+    const real = std.c.realpath(path_z, &buf) orelse return null;
+    const dir = std.fs.path.dirname(std.mem.sliceTo(real, 0)) orelse return null;
+    for ([_][]const u8{ "resources.pak", "chrome_100_percent.pak" }) |pak| {
+        const p = std.fmt.allocPrintSentinel(arena, "{s}/{s}", .{ dir, pak }, 0) catch return null;
+        if (linux.errno(linux.access(p, linux.F_OK)) == .SUCCESS) return arena.dupe(u8, dir) catch null;
+    }
+    return null;
+}
+
+/// The name the refusal gives: Chrome for Google Chrome, else the entry's.
+fn shortName(e: desktop.Entry) []const u8 {
+    if (std.mem.startsWith(u8, e.name, "Google ")) return e.name["Google ".len..];
+    return if (e.name.len > 0) e.name else e.id;
+}
+
+/// Whether a browser process of the Chromium program in `dir` runs
+/// without accessibility: its executable in `dir`, no `--type=` (a
+/// renderer or a helper) and no flag in its command line. Chromium writes
+/// its process title over its argv and environment: the command line then
+/// reads as one string joined by spaces, and the environment is lost, so
+/// the flag alone tells (the launcher always adds both). Only this user's
+/// processes are readable.
+pub fn browserWithoutA11y(arena: Allocator, dir: []const u8) bool {
+    const proc_fd = linux.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
+    if (linux.errno(proc_fd) != .SUCCESS) return false;
+    defer _ = linux.close(@intCast(proc_fd));
+    var dents: [8192]u8 align(8) = undefined;
+    while (true) {
+        const n = linux.getdents64(@intCast(proc_fd), &dents, dents.len);
+        if (linux.errno(n) != .SUCCESS or n == 0) return false;
+        var off: usize = 0;
+        while (off < n) {
+            const d: *align(1) linux.dirent64 = @ptrCast(&dents[off]);
+            off += d.reclen;
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&d.name)), 0);
+            const pid = std.fmt.parseInt(u32, name, 10) catch continue;
+            if (browserWithout(arena, pid, dir)) return true;
+        }
+    }
+}
+
+fn browserWithout(arena: Allocator, pid: u32, dir: []const u8) bool {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const exe_link = std.fmt.allocPrintSentinel(arena, "/proc/{d}/exe", .{pid}, 0) catch return false;
+    const n = linux.readlink(exe_link, &buf, buf.len);
+    if (linux.errno(n) != .SUCCESS) return false;
+    const exe = buf[0..n];
+    if (!std.mem.eql(u8, std.fs.path.dirname(exe) orelse "", dir)) return false;
+    const cmdline = readProc(arena, pid, "cmdline") orelse return false;
+    return !rendersA11y(cmdline);
+}
+
+/// Whether a command line, NUL-separated or rewritten as one string,
+/// is a helper's (`--type=`) or carries the accessibility flag.
+fn rendersA11y(cmdline: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, cmdline, "\x00 ");
+    while (it.next()) |arg| {
+        if (std.mem.startsWith(u8, arg, "--type=")) return true;
+        if (std.mem.eql(u8, arg, chromium_flag)) return true;
+    }
+    return false;
+}
+
+test "a Chromium command line is read whether its title was rewritten or not" {
+    try testing.expect(rendersA11y("/opt/google/chrome/chrome\x00--force-renderer-accessibility\x00"));
+    try testing.expect(rendersA11y("/opt/google/chrome/chrome --type=renderer --lang=fr"));
+    try testing.expect(rendersA11y("/opt/google/chrome/chrome --user-data-dir=/x --force-renderer-accessibility file:///p"));
+    try testing.expect(!rendersA11y("/opt/google/chrome/chrome --user-data-dir=/x file:///p"));
+    try testing.expect(!rendersA11y("/opt/google/chrome/chrome\x00--user-data-dir=/x\x00"));
+}
+
+/// A file of /proc read to its end (they report a size of 0).
+fn readProc(arena: Allocator, pid: u32, file: []const u8) ?[]const u8 {
+    const path = std.fmt.allocPrintSentinel(arena, "/proc/{d}/{s}", .{ pid, file }, 0) catch return null;
+    const fd = linux.open(path, .{ .CLOEXEC = true }, 0);
+    if (linux.errno(fd) != .SUCCESS) return null;
+    defer _ = linux.close(@intCast(fd));
+    var out: std.ArrayList(u8) = .empty;
+    var chunk: [4096]u8 = undefined;
+    while (out.items.len < 1 << 20) {
+        const r = linux.read(@intCast(fd), &chunk, chunk.len);
+        if (linux.errno(r) != .SUCCESS or r == 0) break;
+        out.appendSlice(arena, chunk[0..r]) catch return null;
+    }
+    return out.items;
 }
 
 // ---------------------------------------------------------------- systemd
@@ -258,14 +371,15 @@ const Real = struct {
     /// session of its own (no terminal signal reaches it), every signal
     /// back to its default and none blocked, its standard streams on
     /// /dev/null: the launcher's descriptors are close-on-exec.
-    pub fn spawn(self: Real, arena: Allocator, program: []const u8, argv: []const []const u8, work_dir: ?[]const u8) !u32 {
+    pub fn spawn(self: Real, arena: Allocator, program: []const u8, argv: []const []const u8, work_dir: ?[]const u8, extra_env: []const []const u8) !u32 {
         const path_z = try arena.dupeSentinel(u8, program, 0);
         const argv_z = try arena.allocSentinel(?[*:0]const u8, argv.len, null);
         for (argv, 0..) |a, i| argv_z[i] = try arena.dupeSentinel(u8, a, 0);
         const keys = self.env.keys();
         const values = self.env.values();
-        const envp = try arena.allocSentinel(?[*:0]const u8, keys.len, null);
+        const envp = try arena.allocSentinel(?[*:0]const u8, keys.len + extra_env.len, null);
         for (keys, values, 0..) |k, v, i| envp[i] = try std.fmt.allocPrintSentinel(arena, "{s}={s}", .{ k, v }, 0);
+        for (extra_env, keys.len..) |kv, i| envp[i] = try arena.dupeSentinel(u8, kv, 0);
 
         var attr: SpawnAttr = .{};
         if (posix_spawnattr_init(&attr) != 0) return error.SystemResources;
@@ -300,6 +414,11 @@ const Real = struct {
         var pid: c_int = 0;
         if (posix_spawn(&pid, path_z, &actions, &attr, argv_z, envp) != 0) return error.Spawn;
         return @intCast(pid);
+    }
+
+    pub fn runningWithoutA11y(self: Real, arena: Allocator, dir: []const u8) bool {
+        _ = self;
+        return browserWithoutA11y(arena, dir);
     }
 
     pub fn place(self: Real, arena: Allocator, app_id: []const u8, pid: u32) ?[]const u8 {
@@ -513,13 +632,21 @@ const testing = std.testing;
 const Recorder = struct {
     spawned: u32 = 0,
     argv: []const []const u8 = &.{},
+    env: []const []const u8 = &.{},
+    chromium_running: bool = false,
     placed: ?[]const u8 = null,
 
-    pub fn spawn(self: *Recorder, arena: Allocator, program: []const u8, argv: []const []const u8, work_dir: ?[]const u8) !u32 {
+    pub fn spawn(self: *Recorder, arena: Allocator, program: []const u8, argv: []const []const u8, work_dir: ?[]const u8, extra_env: []const []const u8) !u32 {
         _ = .{ arena, program, work_dir };
         self.spawned += 1;
         self.argv = argv;
+        self.env = extra_env;
         return 4242;
+    }
+
+    pub fn runningWithoutA11y(self: *Recorder, arena: Allocator, dir: []const u8) bool {
+        _ = .{ arena, dir };
+        return self.chromium_running;
     }
 
     pub fn place(self: *Recorder, arena: Allocator, app_id: []const u8, pid: u32) ?[]const u8 {
@@ -552,6 +679,41 @@ const Catalog = struct {
         return c;
     }
 };
+
+test "a Chromium program starts with its accessibility on, unless it already runs without" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cat = try Catalog.init(a);
+    const io = testing.io;
+    // A program with resources.pak beside it, as Chrome's wrapper has.
+    try cat.tmp.dir.createDirPath(io, "chromium");
+    try cat.tmp.dir.writeFile(io, .{ .sub_path = "chromium/resources.pak", .data = "" });
+    try cat.tmp.dir.writeFile(io, .{ .sub_path = "chromium/browser", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try cat.tmp.dir.realPath(io, &buf)];
+    const entry = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nName=Google Chrome\nExec={s}/chromium/browser %U\n", .{root});
+    try cat.tmp.dir.writeFile(io, .{ .sub_path = "applications/org.neocompute.Chrome.desktop", .data = entry });
+    var rec: Recorder = .{};
+    const on = handle(a, &cat.env, try encodeRequest(a, .{ .id = "org.neocompute.Chrome.desktop", .chromium_a11y = true }), &rec);
+    try testing.expect(on == .launched);
+    try testing.expectEqualStrings(chromium_flag, rec.argv[1]);
+    try testing.expectEqual(@as(usize, 1), rec.env.len);
+    try testing.expectEqualStrings(chromium_env, rec.env[0]);
+    // The flag off, or a program that is not Chromium: unchanged.
+    _ = handle(a, &cat.env, try encodeRequest(a, .{ .id = "org.neocompute.Chrome.desktop" }), &rec);
+    try testing.expectEqual(@as(usize, 1), rec.argv.len);
+    try testing.expectEqual(@as(usize, 0), rec.env.len);
+    _ = handle(a, &cat.env, try encodeRequest(a, .{ .id = "org.neocompute.Ok.desktop", .chromium_a11y = true }), &rec);
+    try testing.expectEqualStrings("-c", rec.argv[1]);
+    try testing.expectEqual(@as(usize, 0), rec.env.len);
+    // A browser process of it already runs without: refused, not started.
+    rec.chromium_running = true;
+    const spawned = rec.spawned;
+    const joined = handle(a, &cat.env, try encodeRequest(a, .{ .id = "org.neocompute.Chrome.desktop", .chromium_a11y = true }), &rec);
+    try testing.expectEqualStrings("Chrome tourne déjà sans accessibilité : la nouvelle fenêtre rejoint ce processus. Ferme Chrome puis relance-le par app_launch.", joined.refused);
+    try testing.expectEqual(spawned, rec.spawned);
+}
 
 fn raw(a: Allocator, fields: []const [2][]const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;

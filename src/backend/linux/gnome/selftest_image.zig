@@ -57,9 +57,9 @@ const shell1 = dbus.ifaces.org_neocompute_Shell1;
 
 pub const names = [_][]const u8{ "capture-oracle", "capture-window", "capture-scale", "capture-damage", "ui-marks", "password-mask-image", "capture-minimized", "capture-scan-refused", "capture-indicator", "capture-label" };
 
-const marks_title = "Repères neo-compute";
+pub const marks_title = "Repères neo-compute";
 /// gtk_fixture.py MARKS, as BGR.
-const mark_colors = [_][3]u8{ .{ 0, 0, 217 }, .{ 0, 153, 0 }, .{ 217, 0, 0 }, .{ 217, 0, 217 }, .{ 153, 153, 0 }, .{ 0, 0, 0 } };
+pub const mark_colors = [_][3]u8{ .{ 0, 0, 217 }, .{ 0, 153, 0 }, .{ 217, 0, 0 }, .{ 217, 0, 217 }, .{ 153, 153, 0 }, .{ 0, 0, 0 } };
 const memfd_len = 3840 * 2160 * 4 + (1 << 20);
 
 const Ctx = struct {
@@ -158,7 +158,7 @@ fn physicalOf(t: *Ctx, layout: std.json.ObjectMap, name: []const u8, buffer: she
 
 /// The bounding box, in an image `w` x `h`, of the pixels at least half
 /// of mark color `color` over white, searched 8 px around `want`.
-fn findMark(img: []const u8, w: u32, h: u32, want: display.Rect, color: [3]u8) ?display.Rect {
+pub fn findMark(img: []const u8, w: u32, h: u32, want: display.Rect, color: [3]u8) ?display.Rect {
     const x0: i32 = @max(0, want.x - 8);
     const y0: i32 = @max(0, want.y - 8);
     const x1: i32 = @min(@as(i32, @intCast(w)), want.x + want.w + 8);
@@ -194,7 +194,7 @@ fn findMark(img: []const u8, w: u32, h: u32, want: display.Rect, color: [3]u8) ?
     return .{ .x = bx0, .y = by0, .w = bx1 - bx0, .h = by1 - by0 };
 }
 
-fn edgeError(got: display.Rect, want: display.Rect) i32 {
+pub fn edgeError(got: display.Rect, want: display.Rect) i32 {
     var worst: i32 = 0;
     for ([_]i32{ got.x - want.x, got.y - want.y, got.right() - want.right(), got.bottom() - want.bottom() }) |d| worst = @max(worst, @as(i32, @intCast(@abs(d))));
     return worst;

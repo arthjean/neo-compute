@@ -17,6 +17,7 @@ const capabilities = @import("capabilities.zig");
 const shell = @import("gnome/shell.zig");
 const screencast = @import("gnome/screencast.zig");
 const extension = @import("gnome/extension.zig");
+const kde_status = @import("kde/desktop.zig").Status;
 const Allocator = std.mem.Allocator;
 const Environ = std.process.Environ;
 const Family = capabilities.Family;
@@ -171,7 +172,26 @@ pub const Helper = struct {
     status: shell.Status = .absent,
     /// libpipewire loads (US-097): ScreenCast's frames can be read.
     pipewire: bool = true,
+    /// The persistent KWin script under KDE (US-106).
+    script: kde_status = .ready,
+    /// `--physical-input` under KDE (P2).
+    physical: Physical = .off,
 };
+
+/// Where a KDE server reads the user's gestures from.
+pub const Physical = enum {
+    /// No `--physical-input evdev`: real input is refused (P2).
+    off,
+    /// `--physical-input evdev` with at least one pointer read.
+    evdev,
+    /// `--physical-input evdev`, and no pointer this process may read.
+    unreadable,
+};
+
+/// P2: under KDE real input needs `--physical-input evdev`.
+pub const no_evdev_kde = "Entrée réelle indisponible sous KDE : aucun kill switch sans --physical-input evdev (lecture des seules souris dans /dev/input). Relance neo-compute avec cette option si tu l'acceptes.";
+/// US-121: `--physical-input evdev` with no pointer readable.
+pub const unreadable_pointers = "Lecture des souris refusée : ajoute la règle udev du README de neo-compute, qui ne donne que la lecture des souris et des pavés tactiles.";
 
 /// The capability table of a detected session.
 pub fn compose(d: Detected, keyboard_layouts: bool, helper: Helper) capabilities.Table {
@@ -190,7 +210,7 @@ pub fn compose(d: Detected, keyboard_layouts: bool, helper: Helper) capabilities
     }
     switch (d.family) {
         .gnome => composeGnome(&t, d, helper),
-        .kde => composeKde(&t, d),
+        .kde => composeKde(&t, d, helper),
         .wlroots => composeWlroots(&t, d),
         .inconnue => {
             const why = "compositeur non reconnu (ni GNOME, ni KDE, ni wlroots)";
@@ -252,19 +272,46 @@ fn composeGnome(t: *capabilities.Table, d: Detected, helper: Helper) void {
     }
 }
 
-fn composeKde(t: *capabilities.Table, d: Detected) void {
+/// Under KDE without the script, nothing detects the user's gestures (P2).
+pub const no_kill_switch_kde = "Entrée réelle indisponible : sans le script KWin de neo-compute, aucun kill switch ne peut détecter tes gestes. Vérifie que KWin accepte les scripts, puis relance neo-compute.";
+
+fn composeKde(t: *capabilities.Table, d: Detected, helper: Helper) void {
     _ = d;
-    t.yes(.pointer, "KWin EIS", .{});
-    t.yes(.keyboard, "KWin EIS", .{});
-    t.yes(.text, "interface de texte EI de KWin (A34)", .{});
     t.yes(.screen_capture, "KWin ScreenShot2", .{});
     t.yes(.window_capture, "KWin ScreenShot2", .{});
-    t.yes(.window_list, "script KWin, stackingOrder", .{});
-    t.yes(.window_manage, "script KWin", .{});
     t.yes(.clipboard, "ext-data-control", .{});
-    t.yes(.pointer_position, "script KWin, workspace.cursorPos (A28)", .{});
-    t.yes(.physical_input, "raccourci de pause et soustraction de l'entrée injectée (P2, A41)", .{});
-    t.yes(.helper, "script KWin chargé par /Scripting", .{});
+    if (helper.script == .ready) {
+        t.yes(.window_list, "script KWin, stackingOrder", .{});
+        t.yes(.window_manage, "script KWin", .{});
+        t.yes(.pointer_position, "script KWin, workspace.cursorPos (A28)", .{});
+        t.yes(.helper, "script KWin chargé par /Scripting", .{});
+        switch (helper.physical) {
+            .evdev => {
+                t.yes(.pointer, "KWin EIS, kill switch evdev", .{});
+                t.yes(.keyboard, "KWin EIS, kill switch evdev", .{});
+                t.yes(.text, "interface de texte EI de KWin (A34)", .{});
+                t.yes(.physical_input, "evdev : souris et pavés tactiles de /dev/input, jamais un clavier ; reprise par un clic physique sur le libellé (P2, A48)", .{});
+            },
+            .off => {
+                for ([_]capabilities.Cap{ .pointer, .keyboard, .text }) |c| t.noWith(c, "sans --physical-input evdev, aucun kill switch (P2)", no_evdev_kde);
+                // The guard of the background mode still runs.
+                t.yes(.physical_input, "approximative, garde du mode arrière-plan seulement : raccourci global ou curseur déplacé dans la seconde (P2)", .{});
+            },
+            .unreadable => {
+                for ([_]capabilities.Cap{ .pointer, .keyboard, .text }) |c| t.noWith(c, "--physical-input evdev sans souris lisible", unreadable_pointers);
+                t.yes(.physical_input, "approximative, garde du mode arrière-plan seulement : aucune souris lisible (P2)", .{});
+            },
+        }
+        return;
+    }
+    const why, const next = helper.script.cause();
+    for ([_]capabilities.Cap{ .window_list, .window_manage, .physical_input, .helper }) |c| t.no(c, why, next);
+    // KWin's pointer locator answers any client, but only with the
+    // position inside the window under the pointer and that window's pid,
+    // and `UnknownToplevel` over the desktop (measured on KWin 6.8.3,
+    // decision 0014): without the script no window's place is known.
+    t.no(.pointer_position, "sans le script KWin, a11y.Manager.QueryPointer ne rend qu'une position relative à la fenêtre sous le pointeur", next);
+    for ([_]capabilities.Cap{ .pointer, .keyboard, .text }) |c| t.noWith(c, "sans le script KWin, aucun kill switch (P2)", no_kill_switch_kde);
 }
 
 fn composeWlroots(t: *capabilities.Table, d: Detected) void {
@@ -285,6 +332,35 @@ fn composeWlroots(t: *capabilities.Table, d: Detected) void {
 }
 
 const testing = std.testing;
+
+test "under KDE without the script, window management and real input are absent with their reason" {
+    const d: Detected = .{ .family = .kde, .wayland = true, .compositor = "KWin", .version = "6.8.3", .supported = true };
+    var t = compose(d, true, .{ .script = .refused });
+    try testing.expect(!t.has(.window_list));
+    try testing.expect(!t.has(.window_manage));
+    try testing.expect(!t.has(.pointer));
+    try testing.expect(t.has(.screen_capture));
+    try testing.expect(!t.has(.pointer_position));
+    try testing.expect(std.mem.indexOf(u8, t.refusalOf(.window_manage).?, "scripting de KWin indisponible") != null);
+    try testing.expectEqualStrings(no_kill_switch_kde, t.refusalOf(.keyboard).?);
+    t = compose(d, true, .{ .script = .ready, .physical = .evdev });
+    try testing.expect(t.has(.window_manage) and t.has(.pointer) and t.has(.physical_input));
+}
+
+test "under KDE real input needs --physical-input evdev and a readable pointer (P2); the rest stays" {
+    const d: Detected = .{ .family = .kde, .wayland = true, .compositor = "KWin", .version = "6.8.3", .supported = true };
+    var t = compose(d, true, .{ .script = .ready });
+    for ([_]capabilities.Cap{ .pointer, .keyboard, .text }) |c| {
+        try testing.expect(!t.has(c));
+        try testing.expectEqualStrings(no_evdev_kde, t.refusalOf(c).?);
+    }
+    for ([_]capabilities.Cap{ .window_list, .window_manage, .screen_capture, .window_capture, .clipboard, .physical_input }) |c| try testing.expect(t.has(c));
+    try testing.expect(std.mem.indexOf(u8, t.rows.getPtrConst(.physical_input).how(), "approximative") != null);
+    t = compose(d, true, .{ .script = .ready, .physical = .unreadable });
+    try testing.expectEqualStrings(unreadable_pointers, t.refusalOf(.pointer).?);
+    t = compose(d, true, .{ .script = .ready, .physical = .evdev });
+    try testing.expect(t.has(.pointer) and t.has(.keyboard) and t.has(.text));
+}
 
 test "P6 versions are told from the others" {
     try testing.expect(isSupported("GNOME Shell", "51.1"));

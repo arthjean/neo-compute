@@ -1,0 +1,15 @@
+<!-- Introspection of org.kde.KWin /component/kwin, recorded from kwin_wayland 6.8.3 (`zig build session -- kde`):
+     busctl --user introspect --xml-interface org.kde.KWin /component/kwin
+     KWin serves kglobalaccel in its own process and ships no XML of a component. Kept: the signal of a
+     global shortcut pressed, which the foreground guard counts as a gesture of the user (US-109). -->
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.kde.kglobalaccel.Component">
+    <signal name="globalShortcutPressed">
+      <arg name="componentUnique" type="s" direction="out"/>
+      <arg name="shortcutUnique" type="s" direction="out"/>
+      <arg name="timestamp" type="x" direction="out"/>
+    </signal>
+  </interface>
+</node>

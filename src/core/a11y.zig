@@ -118,8 +118,11 @@ pub fn occlusionIn(ctx: anytype, layers: []const display.Layer, window: u64) Occ
     // occlusion calculation off too: VS Code showed 0 effect of 20 (US-058).
     if (target.minimized) return .{ .frozen = if (target.chromium) frozen_minimized else null };
     // An Electron application may turn the calculation off: it is then a
-    // window like any other, covered or not, whose tree stays current.
-    const tracks = target.chromium and !rendersCovered(ctx, window);
+    // window like any other, covered or not, whose tree stays current. So
+    // is a covered window whose client the compositor keeps drawing
+    // (US-114: under GNOME a capture stream, 10 of 10 actions shown, 1 of
+    // 10 without; under KWin always, 10 of 10).
+    const tracks = target.chromium and !target.draws_covered and !rendersCovered(ctx, window);
     const occluded = coveredIn(ctx.arena, layers, at, ctx.backend.displays(), tracks);
     return .{ .occluded = occluded, .frozen = if (occluded and tracks) frozen_covered else null };
 }
@@ -157,6 +160,10 @@ pub fn coveredIn(arena: std.mem.Allocator, layers: []const display.Layer, at: us
 }
 
 pub const target_missing = "Aucune fenêtre cible : passe window (handle de window_list) ou lance l'application avec app_launch.";
+/// US-113: a Chromium window started without accessibility exposes its
+/// frame alone; reading again changes nothing.
+pub const chromium_no_a11y = "Chrome lancé sans accessibilité : ferme-le et relance-le par app_launch.";
+
 pub const target_closed = "Fenêtre cible fermée : rappelle window_list";
 
 /// Makes `window` the session's target (US-042): the window a later call
@@ -590,6 +597,8 @@ fn fullText(a: std.mem.Allocator, s: Snap, p: Pruned, ids: []const u32, total: u
     if (s.frozen) |line| {
         // A covered Chromium window: reading again builds nothing.
         try w.print("{s}\n", .{line});
+    } else if (s.snap.chromium_no_a11y) {
+        try w.print("{s}\n", .{chromium_no_a11y});
     } else if (s.snap.firefox_no_tree) {
         try w.writeAll("Firefox n'expose pas son arbre d'accessibilité : vérifie accessibility.force_disabled ou utilise screenshot\n");
     } else if (s.snap.web_pending) {
@@ -997,6 +1006,8 @@ const Outcome = struct {
     /// window whose tree is not known current (US-066): that tree is one
     /// action behind (A23), no state read in it is the element's own.
     lagging: bool = false,
+    /// The line that says how to make that tree current.
+    lag_line: []const u8 = frozen_covered,
     notes: [4][]const u8 = undefined,
     n: u8 = 0,
 
@@ -1031,7 +1042,7 @@ const Outcome = struct {
         var out: std.Io.Writer.Allocating = .init(ctx.arena);
         o.write(&out.writer, t, action) catch return Result.err(oom);
         if (o.lagging) {
-            out.writer.print("\n{s}", .{frozen_covered}) catch return Result.err(oom);
+            out.writer.print("\n{s}", .{o.lag_line}) catch return Result.err(oom);
             return Result.text(out.written());
         }
         if (o.verdict != .contradicted) return Result.text(out.written());
@@ -1134,11 +1145,12 @@ pub fn act(ctx: anytype, id_text: []const u8, action: uitree.Action, value: ?[]c
     // (A23). An action that decides from the state it reads would decide
     // from the previous one: refused. Only a web element of a Chromium
     // window pays the z-order read.
-    const lagging = owner.web and lagsBehind(ctx, owner.window);
+    const lag_line: ?[]const u8 = if (owner.web) lagsBehind(ctx, owner.window) else null;
+    const lagging = lag_line != null;
     const t: Elem = .{ .window = owner.window, .key = owner.key, .tree = owner.tree, .name = name, .web = owner.web, .lagging = lagging };
     ctx.session.verify_ns = 0;
     if (lagging and (action == .check or action == .uncheck)) return Result.err(fmt(ctx.arena, lag_refusal, .{name}));
-    var out: Outcome = .{ .lagging = lagging };
+    var out: Outcome = .{ .lagging = lagging, .lag_line = lag_line orelse frozen_covered };
     const live = switch (ready(ctx, t, action, &out)) {
         .ok => |l| l,
         .stop => |r| return r,
@@ -1163,9 +1175,23 @@ const lag_refusal = "Précondition non remplie : {s} est dans une page Chromium 
 
 /// Whether `window` is a covered Chromium window whose tree is not known
 /// current (US-066): the case of the frozen-tree line.
-fn lagsBehind(ctx: anytype, window: u64) bool {
+/// The frozen line of a window whose tree is one action behind, null for
+/// one whose tree is current: a covered Chromium window (US-066), and,
+/// where the backend measured it, a minimized one (US-114: under Mutter 8
+/// of 10 reads behind the truth, 1 of 10 effects shown, as covered).
+fn lagsBehind(ctx: anytype, window: u64) ?[]const u8 {
     const o = occlusion(ctx, window);
-    return o.occluded and o.frozen != null;
+    const line = o.frozen orelse return null;
+    if (o.occluded) return line;
+    if (minimizedLags(ctx) and line.ptr == frozen_minimized.ptr) return line;
+    return null;
+}
+
+/// Whether the backend measured a minimized Chromium window's tree one
+/// action behind (Linux). Windows measured it frozen (US-058) but not the
+/// lag: its rule stays the covered window's alone.
+fn minimizedLags(ctx: anytype) bool {
+    return @hasDecl(@TypeOf(ctx.backend.*), "minimizedChromiumLags") and ctx.backend.minimizedChromiumLags();
 }
 
 const Ready = union(enum) { ok: uitree.Live, stop: Result };

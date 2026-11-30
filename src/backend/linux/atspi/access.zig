@@ -296,7 +296,23 @@ pub const Access = struct {
         /// Elements left unread past `max_nodes` or `max_depth`: a password
         /// field may be among them, so no scan vouches for such a tree.
         truncated: bool = false,
+        /// A Chromium frame whose only child is the null object (US-113).
+        chromium_no_a11y: bool = false,
     };
+
+    /// Whether `root`, read as `tree`, is the frame of a Chromium started
+    /// without accessibility: every child it lists is `/org/a11y/atspi/null`
+    /// (audit 5.2; measured in a `gnome` session after the server turned
+    /// accessibility on: one null child on about:blank, two on the fixture
+    /// page).
+    pub fn chromiumWithoutA11y(self: *Access, arena: Allocator, root: Ref, tree: Tree) bool {
+        if (tree.elements.len > 1) return false;
+        if (self.toolkit(arena, root.name) != .chromium) return false;
+        const kids = (self.bus.callTyped(arena, root.name, root.path, accessible.GetChildren, .{}, struct { []const RefMsg }, call_ms) catch return false)[0];
+        if (kids.len == 0) return false;
+        for (kids) |k| if (!std.mem.eql(u8, k.path.path, "/org/a11y/atspi/null")) return false;
+        return true;
+    }
 
     /// Reads the tree under `root`, `origin` the window frame's logical
     /// origin, through `space` (US-086). `pid` owns `root.name`.

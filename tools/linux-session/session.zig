@@ -38,6 +38,22 @@ pub const Options = struct {
     test_compositor: ?[]const []const u8 = null,
 };
 
+const bus_header =
+    \\<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+    \\ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+    \\
+;
+const bus_policy =
+    \\  <policy context="default">
+    \\    <allow user="*"/>
+    \\    <allow own="*"/>
+    \\    <allow send_type="method_call"/>
+    \\    <allow send_destination="*" eavesdrop="true"/>
+    \\    <allow eavesdrop="true"/>
+    \\  </policy>
+    \\
+;
+
 /// The system PATH of the session: none of the user's own folders.
 const session_path = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin";
 const libexec = "/usr/libexec";
@@ -273,9 +289,21 @@ pub const Session = struct {
         } else switch (s.family) {
             .gnome => try argv.appendSlice(s.a, &.{ s.bin(name), "--headless", "--wayland", "--no-x11", "--virtual-monitor", "1920x1080", "--wayland-display=wayland-nc" }),
             .kde => {
-                try argv.appendSlice(s.a, &.{ s.bin(name), "--virtual", "--socket", "wayland-nc", "--width", "1280", "--height", "800" });
+                // The KWin under test draws into a full-screen window of a
+                // host KWin without display, on a bus of its own: what
+                // the host's EIS sends reaches the KWin under test as the
+                // pointer and keys of its own seat, never through its EIS,
+                // so a test can make physical gestures (A41, P2) without
+                // the user's session (decision 0014, US-105). Both are
+                // 1280x800: a host point is the same point under test.
+                if (try s.startHostKwin()) |f| return f;
+                try argv.appendSlice(s.a, &.{ s.bin(name), "--wayland-display", "wayland-host", "--socket", "wayland-nc", "--width", "1280", "--height", "800", "--fullscreen", "true" });
                 // KWin's own Qt platform; its clients keep Wayland.
                 try env.put("QT_QPA_PLATFORM", "offscreen");
+                // Its logs, and its scripts' print(), in compositor.log
+                // rather than the user's journal.
+                try env.put("QT_FORCE_STDERR_LOGGING", "1");
+                try env.put("QT_LOGGING_RULES", "kwin_scripting=true;js=true;qml=true");
             },
             .sway, .labwc => {
                 if (s.family == .sway)
@@ -336,6 +364,15 @@ pub const Session = struct {
             }
             if (try s.leaveOverview(deadline)) |f| return f;
         }
+        if (s.family == .kde and s.opts.test_compositor == null) {
+            // A service the bus activates inherits the bus's environment,
+            // set before KWin was up: the KDE portal, a Qt client, aborts
+            // without a display, and every GTK client then waits 10 s for
+            // it at its start.
+            const arg = try std.fmt.allocPrint(s.a, "{{'WAYLAND_DISPLAY': '{s}'}}", .{socket});
+            if (!try s.runOnce("activation-env", &.{ s.bin("gdbus"), "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.UpdateActivationEnvironment", arg }))
+                return .{ .code = 2, .message = try std.fmt.allocPrint(s.a, "Environnement d'activation du bus refusé : journal {s}/activation-env.log", .{s.log_dir}) };
+        }
         if (s.family == .sway) {
             const sock = while (true) {
                 if (try s.findEntry("sway-ipc.", ".sock")) |n| break n;
@@ -344,6 +381,35 @@ pub const Session = struct {
             };
             try s.env.put("SWAYSOCK", try s.path(&.{ s.rt, sock }));
         }
+        return null;
+    }
+
+    /// The host KWin of a `kde` session: its own bus (`host_bus`, given to
+    /// the session's commands as `NC_HOST_BUS`), its own configuration,
+    /// its virtual output and its socket `wayland-host`. It answers on its
+    /// bus once ready.
+    fn startHostKwin(s: *Session) !?Failure {
+        const conf = try s.path(&.{ s.nc, "host-bus.conf" });
+        try s.writeFile(conf, try std.fmt.allocPrint(s.a, "{s}<busconfig>\n  <type>session</type>\n  <keep_umask/>\n  <listen>unix:path={s}/host_bus</listen>\n  <auth>EXTERNAL</auth>\n{s}</busconfig>\n", .{ bus_header, s.rt, bus_policy }));
+        const bus_pid = try s.spawnService("host-bus", &.{ s.bin("dbus-daemon"), "--nofork", "--nopidfile", try std.fmt.allocPrint(s.a, "--config-file={s}", .{conf}) }, &s.env);
+        if (try s.waitPath(try s.path(&.{ s.rt, "host_bus" }), bus_pid, "dbus-daemon (bus du KWin hôte)", "host-bus")) |f| return f;
+        const address = try std.fmt.allocPrint(s.a, "unix:path={s}/host_bus", .{s.rt});
+        var env = try s.env.clone(s.a);
+        try env.put("DBUS_SESSION_BUS_ADDRESS", address);
+        const host_config = try s.path(&.{ s.nc, "host-config" });
+        try std.Io.Dir.cwd().createDirPath(s.io, host_config);
+        try env.put("XDG_CONFIG_HOME", host_config);
+        try env.put("QT_QPA_PLATFORM", "offscreen");
+        try env.put("QT_FORCE_STDERR_LOGGING", "1");
+        const pid = try s.spawnService("host-kwin", &.{ s.bin("kwin_wayland"), "--virtual", "--socket", "wayland-host", "--width", "1280", "--height", "800", "--no-lockscreen" }, &env);
+        if (try s.waitPath(try s.path(&.{ s.rt, "wayland-host" }), pid, "KWin hôte", "host-kwin")) |f| return f;
+        const deadline = s.nowNs() + @as(i96, s.opts.start_timeout_ms) * std.time.ns_per_ms;
+        while (!try s.nameOwnedAt(address, "org.kde.KWin")) {
+            if (s.abort.load(.acquire) or s.nowNs() > deadline or !s.running(pid))
+                return .{ .code = 2, .message = try std.fmt.allocPrint(s.a, "KWin hôte n'a pas démarré : journal {s}/host-kwin.log", .{s.log_dir}) };
+            s.sleepMs(20);
+        }
+        try s.env.put("NC_HOST_BUS", address);
         return null;
     }
 
@@ -422,6 +488,17 @@ pub const Session = struct {
         }
     }
 
+    /// Whether `name` has an owner on the bus at `address`.
+    fn nameOwnedAt(s: *Session, address: []const u8, name: []const u8) !bool {
+        const pid = try proc.spawn(s.io, &.{ s.bin("gdbus"), "wait", "--address", address, "--timeout", "1", name }, &s.env, s.rt, .ignore, .ignore, .ignore);
+        try s.session_pids.put(s.a, pid, {});
+        while (true) {
+            s.reaper.reap(s.a);
+            if (s.reaper.take(pid)) |st| return proc.exitCode(st) == 0;
+            s.sleepMs(10);
+        }
+    }
+
     fn nameOwned(s: *Session, bus: []const u8, name: []const u8) !bool {
         const pid = try proc.spawn(s.io, &.{ s.bin("gdbus"), "wait", bus, "--timeout", "1", name }, &s.env, s.rt, .ignore, .ignore, .ignore);
         try s.session_pids.put(s.a, pid, {});
@@ -456,21 +533,8 @@ pub const Session = struct {
     }
 
     fn writeConfigs(s: *Session) !void {
-        const header =
-            \\<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
-            \\ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-            \\
-        ;
-        const policy =
-            \\  <policy context="default">
-            \\    <allow user="*"/>
-            \\    <allow own="*"/>
-            \\    <allow send_type="method_call"/>
-            \\    <allow send_destination="*" eavesdrop="true"/>
-            \\    <allow eavesdrop="true"/>
-            \\  </policy>
-            \\
-        ;
+        const header = bus_header;
+        const policy = bus_policy;
         // The session bus activates only the services copied below; no
         // standard service folder, no systemd activation.
         try s.writeFile(try s.path(&.{ s.nc, "session.conf" }), try std.fmt.allocPrint(s.a, "{s}<busconfig>\n  <type>session</type>\n  <keep_umask/>\n  <listen>unix:path={s}/bus</listen>\n  <auth>EXTERNAL</auth>\n  <servicedir>{s}/services</servicedir>\n{s}</busconfig>\n", .{ header, s.rt, s.nc, policy }));
@@ -722,7 +786,7 @@ pub fn emergencyStop() void {
 /// Removes the test runtime folders of launchers that died without
 /// stopping their session (SIGKILL): their processes first, then the
 /// folder. Each one is named on stderr.
-fn sweepStale(a: std.mem.Allocator, io: std.Io, run_user: []const u8, parent: []const u8) void {
+pub fn sweepStale(a: std.mem.Allocator, io: std.Io, run_user: []const u8, parent: []const u8) void {
     _ = run_user;
     var dir = std.Io.Dir.openDirAbsolute(io, parent, .{ .iterate = true }) catch return;
     defer dir.close(io);

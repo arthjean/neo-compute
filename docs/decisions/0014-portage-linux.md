@@ -1,6 +1,6 @@
 # 0014 : choix structurants du portage Linux
 
-- Statut : décidé, avant le PRD du portage ; amendé le 2026-11-20 (P1 à P12), le 2026-11-22 (D9, renvoi d'un critère de US-094) et le 2026-11-29 (D10, D11 : capture GNOME par ScreenCast, US-096 réécrite)
+- Statut : décidé, avant le PRD du portage ; amendé le 2026-11-20 (P1 à P12), le 2026-11-22 (D9, renvoi d'un critère de US-094), le 2026-11-29 (D10, D11 : capture GNOME par ScreenCast, US-096 réécrite) et le 2026-11-30 (Plasma imbriqué pour EP-027, gardien de relâche EI, source physique exacte sous KDE, mesures de US-129, US-130 et d'EP-029)
 - Date : 2026-11-20
 - Source : audit `docs/research/2026-11-20-audit-portage-linux.md`, section 14. Arthur a validé les treize recommandations et ajouté une exigence (D14).
 
@@ -165,7 +165,7 @@ Ce que l'audit a mesuré et ce que l'implémentation doit respecter :
 
 ### P9. Filtre seccomp et refus de sécurité
 
-- Le filtre seccomp du serveur interdit les sockets `AF_INET`, `AF_INET6` et `AF_PACKET`, ainsi que `execve`, `execveat`, `ptrace`, `process_vm_readv` et `process_vm_writev`. Il est posé au démarrage, après la création du lanceur et du gardien, et avant tout fil. Sous wlroots, le gardien pose le même filtre sur lui-même.
+- Le filtre seccomp du serveur interdit les sockets `AF_INET`, `AF_INET6` et `AF_PACKET`, ainsi que `execve`, `execveat`, `ptrace`, `process_vm_readv` et `process_vm_writev`. Il est posé au démarrage, après la création du lanceur et du gardien, et avant tout fil. Sous wlroots, le gardien pose le même filtre sur lui-même. Sous KDE, le gardien est celui de l'entrée EI (amendement du 2026-11-30, « Gardien de relâche EI »).
 - Sur chaque famille, le serveur refuse d'agir sur une fenêtre d'un autre uid, pendant un dialogue système modal (polkit) et sur un écran verrouillé.
 
 ### P10. Aucune exécution par le serveur
@@ -539,3 +539,143 @@ Session `gnome` du lanceur (gnome-shell 51.1 sans écran, écran virtuel 1920x10
 
 - Mutter répète un raccourci tenu, même d'un clavier EI : 34 activations en 1,5 s, chacune marquée `FLAG_REPEATED`. L'extension les écarte et les compte (`RearmRepeats`) : une seule bascule, en 0,2 ms après la touche (budget de 100 ms) ; un second appui réarme en 0,3 ms. Le raccourci d'un clavier injecté ne bascule rien.
 - En mode arrière-plan, un mouvement physique de 40 px, une touche physique simulée et un Échap réel ne mettent pas en pause ; Échap arrive au leurre. Le libellé seul lit « neo-compute is acting in the background: Ctrl+Alt+Shift+N pauses », affiché et non réactif.
+
+## Mesures d'EP-027 (2026-11-30)
+
+Session `kde` du lanceur : un KWin hôte (`kwin_wayland --virtual`, 1280x800, socket `wayland-host`, bus à part donné aux commandes par `NC_HOST_BUS`) et, plein écran dans cet hôte, le KWin 6.8.3 essayé (`--wayland-display wayland-host --socket wayland-nc`, 1280x800 à l'échelle 1). Code : `src/backend/linux/kde/`, `tools/linux-session/session.zig`.
+
+### Écart : Plasma imbriqué au lieu de la vraie session (US-105)
+
+- Réponse d'Arthur, 2026-11-30 : « Ok vas-y ». La sonde de US-105 et les contrôles de EP-027 tournent dans le Plasma imbriqué de la session `kde`, pas dans sa vraie session Plasma, et ses gestes physiques sont simulés sans toucher à sa session GNOME.
+- Ce qui rend la simulation physique : un contexte EIS du KWin hôte (`physical.Hand.open`) déplace le pointeur et presse des touches de l'hôte, que le KWin essayé reçoit par sa fenêtre comme une entrée de son propre siège Wayland, jamais comme un contexte EIS à lui. Pour lui, c'est un geste physique. Un second contexte EIS du KWin essayé (`Hand.openSession`) joue l'autre injecteur.
+- La sonde (`neo-compute kde-probe [SECONDES]`) refuse de tourner hors d'un tel banc sans `--real-session`.
+- Réponse d'Arthur, 2026-11-30, à la revue d'EP-027 : « Si tout a été prouvé dans le plasma imbriqué on peut considérer que c'est ok ». La passe du banc tient lieu de celle de la vraie session pour US-105 ; `--real-session` reste disponible.
+
+### A27, A28, A41 : verdicts de la sonde (US-105)
+
+Passe de 60 s, sans aucun dialogue :
+
+- EIS : `connectToEIS` ouvre un contexte, fermé sans événement.
+- Capture : `CaptureWindow` d'une fenêtre de la sonde, 1000x808 (son `frameGeometry`), en 37,9 ms.
+- Script : un script qui liste les fenêtres, chargé puis déchargé ; raccourci de pause déclaré puis retiré.
+- Pointeur : `workspace.cursorPos` lu, `cursorPosChanged` reçu pendant un mouvement de la main hôte.
+- **A27 validée dans le banc** (EIS, ScreenShot2 et Scripting sans dialogue pour un processus sans fichier `.desktop`) ; **A28 validée**.
+- Soustraction : 200 positions absolues injectées par un second contexte EIS dans une fenêtre de la sonde, 40 mouvements de plus de 8 px de la main hôte. 40 sur 40 détectés, en 1,00 ms au p50 et 11,86 ms au pire (seuil de 100 ms), 0 injection prise pour un mouvement physique. **A41 validée dans le banc**, avec une réserve de la revue du 2026-11-30 : sur quatre passes de la revue, une a manqué un mouvement de la main hôte sur 40 (39 détectés, 0 injection prise pour physique), les trois autres 40 sur 40, soit 1 manqué sur 160. La cause n'est pas établie (la sonde nomme désormais, pour chaque mouvement manqué, l'injection la plus proche dans le temps et sa distance). Le critère de A41 demande chaque mouvement : la passe sur la vraie session tranchera. Règle retenue (`kde/subtract.zig`) : un curseur à plus de 8 px de chaque position injectée dans les 250 dernières ms, et de la dernière, vient d'un autre.
+
+### `QueryPointer` (US-106)
+
+- Mesuré sur KWin 6.8.3 : `org.freedesktop.a11y.Manager.QueryPointer` ne rend qu'une position relative à la fenêtre sous le pointeur et le pid de cette fenêtre ; au-dessus du bureau, il répond l'erreur `UnknownToplevel` « No window ». Il ne donne donc pas de position d'écran.
+- Écart avec US-106 (« sinon de QueryPointer ») : sans le script, `cursor_position` est absent avec cette raison dans le tableau des capacités. La sonde garde l'appel pour le mesurer.
+
+### Script persistant (US-106) et A44
+
+- Fichier `kwin-<pid>.js` en mode 0600, `Next` et `Event` refusés (`AccessDenied`) à tout autre nom que celui de KWin. Un second canal du même processus prend `neo-compute-<pid>-<n>`.
+- `window_list` : 0,18 ms au p95 en ReleaseFast (budget de 5 ms). `window_set` : 2,36 ms au p95 en ReleaseFast (budget de 20 ms) ; déplacer, redimensionner, minimiser, restaurer, monter et maximiser laissent le leurre actif 30 fois sur 30.
+- **A44 validée** : serveur tué par SIGKILL, le script se décharge en 2,8 à 3,1 s (`isScriptLoaded` à `false`, tolérance de 5 s).
+
+### Entrée et kill switch (US-107)
+
+- `type-unicode` : « é ü 😀 中文 » 5 fois et « aé b😀c中文d » insérés exactement, les caractères hors disposition par l'interface de texte EI, dans l'ordre avec les touches. **A34 validée.**
+- Relâchement : Maj tenue relâchée en 7,5 à 8 ms après la fin de stdin, SIGINT et SIGTERM ; une touche ordinaire tenue relâchée en 0,96 ms après SIGKILL.
+- **Défaut de KWin 6.8.3, réel** : quand le nom de bus de l'appelant d'un contexte EIS disparaît pendant qu'il tient un modificateur, KWin plante (`~DbusEisContext` → `releasePressedAndTouches` → `eis_device_keyboard_send_xkb_modifiers`, SIGSEGV, trace prise sous gdb). Un serveur tué par SIGKILL pendant `hold_key shift` fermait donc la session Plasma de l'utilisateur. Deux contournements ont échoué : placer le descripteur du bus au-dessus de celui d'EIS, et un processus qui tient le nom de bus 300 ms (fermer le descripteur EIS ne relâche pas les touches). Corrigé par le gardien de relâche EI (amendement ci-dessous).
+- Kill switch : un déplacement de 7 px pendant `left_click_drag` ne déclenche rien 5 fois sur 5, un de 9 px met en pause 5 fois sur 5 (0,28 ms au pire). Le raccourci déclaré par le script, pressé par le second contexte, met en pause en 40 ms au pire (budget de 100 ms) ; `key` et `hold_key` de sa combinaison sont refusés. Revue du 2026-11-30 : le refus comparait la combinaison telle qu'écrite, et `key ctrl+alt+shift+R` ou `ctrl+alt+R` pressaient les touches du raccourci sans être refusés. Il compare désormais les touches résolues sur la disposition active (`Input.reserved`), et le contrôle `key-reserved` essaie ces graphies.
+- Dialogue système : la fenêtre active d'`app` `org.kde.polkit-kde-authentication-agent-1` fait refuser l'entrée avec le texte de US-119. Écran verrouillé (`ActiveChanged` du nom de KWin) : entrée et `screenshot` refusés.
+- **Défaut de KWin 6.8.3, propre au banc** : le backend Wayland imbriqué plante (`WaylandEglCursorLayer::endFrame` → `Pointer::setCursor` sur un `wl_pointer` détruit) quand le siège de l'hôte perd son dernier pointeur. Contournement : `physical.Hand` garde ouvert, pour la vie du processus, un contexte EIS d'ancrage de l'hôte.
+
+### Capture, presse-papiers et libellé (US-108)
+
+- `screenshot` par `CaptureScreen`, fenêtre par `CaptureWindow` rognée au `frameGeometry` : chaque repère de la fixture à 0 px de son rectangle à l'écran, dans la fenêtre en vue, recouverte par le leurre plein écran et minimisée. ReleaseFast : `screenshot` 10,9 ms au p95 (budget de 30 ms), fenêtre recouverte 3,9 ms au p95 (budget de 60 ms) ; Debug 107 et 25 ms (réduction et JPEG du cœur). Fenêtre fermée : « Fenêtre fermée : rappelle window_list ».
+- Presse-papiers par `ext-data-control-v1`, sans focus : texte copié par la fixture lu, copie marquée `x-kde-passwordManagerHint` refusée sans lecture, texte posé par le serveur collé par la fixture. Le fil Wayland enregistre désormais les objets créés par le compositeur (identifiants à partir de `0xff000000`, `data_offer`).
+- Libellé : surface `zwlr_layer_shell_v1` de la couche overlay, en haut au centre, dessinée par le serveur en `wl_shm` avec une police bitmap d'Adwaita Mono (OFL 1.1, `tools/labelfont/gen.py`), région d'entrée vide. Contrôle `indicator` : libellé « en action » 274x29 vu dans la composition de KWin, un clic sur son centre atteint le canevas plein écran dessous, effacé 1,5 s après l'action, libellé « en pause » 360x29 pendant la pause. Absent du `screenshot` du serveur pris au même moment : **A43 validée** (`hide-caller-windows`).
+- Mots de passe (revue du 2026-11-30) : sous KDE, la fenêtre se relie à son arbre AT-SPI par pid et titre. Contrôle `password-mask-image` : le champ mot de passe de la fixture GTK, rempli de `s3cret`, est noir dans `screenshot` de sa fenêtre recouverte par le leurre, et la rangée au-dessus ne l'est pas.
+
+### Mode arrière-plan (US-109)
+
+- Leurre plein écran animé d'un autre processus ; l'utilisateur est un second contexte EIS du KWin essayé qui presse F15 toutes les 250 ms. Le témoin lit toutes les 50 ms (50,1 ms mesurées), par un script KWin du selftest distinct de celui du serveur, la fenêtre active et le curseur, et par `ext-data-control` les changements de propriétaire du presse-papiers. `bg-must-catch` : un clic d'un troisième contexte est vu (curseur déplacé). `bg-loop` : 1 000 actions sur la fixture recouverte, chaque effet lu dans son journal, 0 violation, 0 session d'entrée du serveur.
+- Garde : la fixture activée par un script pendant l'action, sans geste, est rendue au leurre par le script du serveur 10 fois sur 10, exposée 1,0 ms au p50 et 1,7 ms au pire (budget de 200 ms). `window_set` `state: normal` restaure 40 fois sur 40 sans changer la fenêtre active ; `app_launch` : la nouvelle fenêtre prend le focus 21 fois sur 21, rendue en 1,4 ms au pire.
+- Règle du geste sous KDE : KWin ne donne à un script ni clic ni touche. Est un geste un raccourci global pressé (`globalShortcutPressed` de kglobalaccel, émis par le nom de KWin : Alt+Tab, tout accord avec Meta) ou un curseur déplacé par un autre que le serveur dans la seconde avant l'activation, posé sur la fenêtre activée. Contrôle `bg-guard-user` : pointeur amené sur la fixture, Alt+Tab et Meta+` le pointeur hors de la fixture, chaque fois non restauré, avec `"guard":"user"` dans l'audit.
+- Écart avec la règle de US-101 : un clic sur une fenêtre sans mouvement du pointeur dans la seconde qui précède n'est pas vu comme un geste, et Meta seul (lanceur de Plasma, par `ModifierOnlyShortcuts`) ne passe pas par kglobalaccel. La garde ne limite pas pour autant l'utilisateur : elle n'agit que sur une fenêtre de la cible de l'agent, pendant l'action et les 2 s qui suivent, trois fois au plus.
+- A31 sous KDE : mesurée par `occlusion-probe linux` dans la session `kde`, voir « A31 : Chromium recouvert » dans les mesures d'EP-029.
+
+## Amendement du 2026-11-30 : gardien de relâche EI sous KDE (US-107)
+
+- Réponse d'Arthur, 2026-11-30 : « Ok vas-y », sur la recommandation d'un gardien intermédiaire plutôt que d'accepter le critère tel quel.
+- Sous KDE, `main` crée par `fork` un gardien au démarrage, comme le lanceur : avant tout fil et avant le filtre de P9, sans `exec`. Il appelle `setsid`, ne garde que son socket de contrôle et ignore SIGINT, SIGHUP, SIGTERM et SIGPIPE : un signal au groupe du serveur ne l'atteint pas. P10 nomme désormais `kde/eis_guard.zig` parmi les sites qui créent un processus (`tests/spawn_sites_test.zig`).
+- Pour chaque session d'entrée, le serveur lui demande un flux sur le socket de contrôle. Le gardien appelle `connectToEIS` sur sa propre connexion au bus, remet au serveur un bout d'une paire de sockets et relaie le flux EI entre ce bout et celui de KWin, message entier par message entier. Il lit chaque message au passage, avec les tables générées d'EI : objets et interfaces, dernier numéro de série, touches et boutons tenus. Un intermédiaire plutôt qu'un descripteur partagé : son état est toujours exact, et un message que le serveur laisse à moitié écrit à sa mort n'est jamais transmis.
+- À la fermeture du bout du serveur (fin de session, sortie, plantage, SIGKILL), il transmet ce que le serveur a écrit en entier, relâche ce qui reste tenu, envoie la trame, attend la réponse de KWin à un `sync` (200 ms au plus) et se déconnecte en EI. Aucun modificateur n'est tenu quand KWin détruit le contexte. Une fois le socket de contrôle fermé et ses relais finis, il sort.
+- Revue du 2026-11-30 : un message de KWin reçu au moment où le bout du serveur se fermait faisait abandonner le relais sans relâcher ce qui était tenu, d'où le plantage que le gardien doit empêcher. Le relais relâche désormais aussi dans ce cas (test « a server gone as KWin writes to it »).
+- Mesuré dans la session `kde` : Maj tenue par `hold_key`, serveur tué par SIGKILL, Maj relâchée en 0,98 ms, KWin vivant après (même pid, script qui répond) ; contrôle `release-sigkill-modifier`. Le lanceur et le gardien ont disparu 500 ms après le SIGKILL du serveur.
+- Sans gardien (création échouée), l'entrée KDE est refusée avec sa raison plutôt que d'exposer la session au plantage. Un gardien tué lui-même par SIGKILL pendant qu'un modificateur est tenu reproduirait le défaut : c'est le risque qui reste, et il ne vient plus du serveur.
+
+
+## Amendement du 2026-11-30 : source physique exacte sous KDE
+
+- Constat de la revue d'EP-027 : sous KDE, le serveur devine l'origine d'un geste. La soustraction (P2) a manqué un mouvement physique sur 200 dans le banc, et la règle du geste ne voit pas un clic sans mouvement dans la seconde qui précède (écart avec US-101, mesures d'EP-027). Le raccourci de pause, pressé par n'importe quel contexte EIS de la session, lève aussi la pause : FR-12 n'y est tenu que contre le serveur lui-même.
+- Options pesées : lire evdev (souris et pavés tactiles seulement, D4, lecteur de US-121) ; un plugin KWin en C++ qui filtre l'entrée avec l'identité du périphérique (exact, clavier compris, mais lié à l'ABI interne de chaque version de KWin et exécuté dans le compositeur) ; garder la soustraction et amender les critères.
+- Réponse d'Arthur, 2026-11-30 : « Ok vas-y », sur la recommandation : evdev, prouvé dans un banc VM d'une session Plasma complète dont l'entrée QEMU est physique pour l'invité, tout en local et sans coût. Sous KDE, `--physical-input evdev` devient la source exacte du kill switch, de la garde et du réarmement (clic physique sur le libellé, comme sous wlroots) ; sans l'option, la soustraction reste le repli, nommé approximatif. US-129 et US-130 ; US-107 et US-109 se certifient avec US-130.
+- Second temps, même jour. Le réarmement par raccourci ne peut pas être sûr sous KDE : KWin ne dit pas de quel périphérique vient une touche, et lire les claviers par evdev donnerait toutes les frappes (D4). Recommandation : evdev comme seule racine de confiance sous KDE comme sous wlroots ; la pause ne se lève que par un clic physique sur le libellé, prouvé par l'appariement de l'appui et du relâchement de `wl_pointer.button` avec ceux d'evdev à 1 ms près (A48), plutôt que par la fenêtre de 50 ms de US-125, qu'un clic injecté pendant un clic physique ailleurs passerait ; sans evdev, pas d'entrée réelle sous KDE. Réponse d'Arthur : « Ok vas-y je suis ta recommandation ». P2 est réécrit sur le modèle de P3, US-130 réécrite ; la soustraction ne sert plus qu'à la mesure.
+- Banc VM : image Fedora KDE Plasma épinglée par SHA-256, installée sans intervention hors du dépôt, VM sans interface réseau, commandes par vsock. Le téléchargement de l'image est la seule étape réseau, celle de l'outillage du banc ; le serveur n'ouvre toujours aucune connexion.
+
+## Mesures de US-129 et US-130 (2026-11-30)
+
+Banc `kde-vm` sur la machine d'Arthur (QEMU 11.1.3, KVM, Fedora 45), image de base `kde-aa3a72ce921409ab.qcow2` (Plasma Login Manager, KWin 6.8.1 de l'image Live, noyau 7.2.11), serveur Debug. Le Plasma imbriqué du banc `kde` reste celui de l'hôte (KWin 6.8.3).
+
+### Banc VM (US-129)
+
+- Image : l'image Live Fedora KDE Plasma 45 (`Fedora-KDE-Desktop-Live-45-1.4.x86_64.iso`), épinglée par le SHA-256 du fichier CHECKSUM de Fedora, dont la signature par la clé Fedora 45 a été vérifiée à l'épinglage. Écart avec le kickstart du critère : Anaconda ne s'installe pas sans écran depuis une image Live, donc une VM de construction (Fedora Cloud Base 45, épinglée de même), sans réseau, copie le système de l'image Live sur le disque de base, le configure pour le banc (`vm/install.sh` par cloud-init, sans intervention) et écrit son noyau et un initramfs pour disque, que les VM des contrôles démarrent directement. Aucun paquet ne vient du réseau : un paquet du banc absent de l'image Live fait échouer la construction en le nommant. Le téléchargement des deux images est la seule étape réseau ; les VM n'ont aucune interface (`-nic none`) et le serveur n'ouvre toujours aucune connexion.
+- Session Plasma prête (KWin, plasmashell et l'agent répondent) en 10,9 à 11,1 s sur l'image finale, sous le budget de 60 s. L'image Live ouvre au premier login le centre de bienvenue, qui prenait le premier plan (`bg-loop`) et passait pour un dialogue (`kde-probe`) : `plasma-welcome` et `plasma-discover-notifier` sont retirés de l'image. Fedora 45 remplace SDDM par Plasma Login Manager, configuré par `/etc/plasmalogin.conf` (`[Autologin]`, source : dépôt `plasma-login-manager` via Context7). Les étiquettes SELinux sont écrites hors ligne, validées contre la politique binaire de l'image.
+- QMP `input-send-event` adresse la console (`video0`), à laquelle les périphériques virtio sont liés par `display=video0` ; adresser le périphérique d'entrée échoue (« not bound to a QemuConsole »). Sans `i8042=off` et `vmport=off`, l'invité a deux souris PS/2 de plus.
+- Le noyau ne transmet pas un événement absolu dont la valeur n'a pas changé : une tablette renvoyée au même point ne bouge pas le pointeur, que l'entrée injectée a pu déplacer entre-temps. La main du banc passe par un point voisin.
+- Le témoin a relevé que QEMU et virtiofsd héritaient du `HOME` réel : ils reçoivent maintenant un environnement réduit à `PATH`, et le dossier de la course comme `HOME`. Un lanceur mort emporte sa VM (`-run-with exit-with-parent=on`) ; le suivant retire son dossier et son overlay.
+
+### A42 sous KWin : validée (US-130)
+
+- Contrôle `virtual-no-evdev` : un contexte EIS ouvert et 200 mouvements injectés laissent `/dev/input` inchangé (`by-path event0 event1 event2 event3 event4 mice mouse0 mouse1`) et n'ajoutent aucun événement aux deux pointeurs lisibles.
+- `kde-probe` : 200 injections par EIS et 40 gestes de la tablette QEMU ; les 40 lus par evdev (p50 0,82 ms, max 2,05 ms), aucun événement evdev sans geste.
+- La règle udev du `README` ouvre la tablette et la souris virtio et laisse le clavier virtio illisible ; le lecteur le refuserait de toute façon (touches de lettres dans `EVIOCGBIT`). Descriptions et événements enregistrés dans `tests/linux/golden/evdev/vm.json`.
+
+### A48 : validée (US-130)
+
+- Sur 7 clics QEMU sur le libellé, KWin date chaque `wl_pointer.button` à la milliseconde exacte de l'événement evdev du même front (écart nul en millisecondes ; 800 µs et 548 µs de la troncature dans le dernier passage). La tolérance de 1 ms tient.
+- Un clic EIS sur le libellé à 38,8 ms d'un appui QEMU ailleurs est refusé : la fenêtre de 50 ms de US-125 l'aurait accepté. Le refus compte dans `rearm_refused` de la ligne d'audit suivante.
+- KWin déplace le focus du pointeur un moment après un mouvement absolu EIS : un appui 5 ms après est allé à la fenêtre dessous, 25 ms après il atteint le libellé. Un geste QEMU arrive après un geste EIS envoyé plus tard que lui (virtio, evdev, libinput).
+
+### Kill switch, garde et pause sous evdev (US-130)
+
+- `kill-mouse` : 7 unités de la souris QEMU pendant `left_click_drag` laissent l'action 5 fois sur 5, 9 unités la mettent en pause 5 fois sur 5 (max 0,99 ms) ; un bouton physique pendant `hold_key` la met en pause 5 fois sur 5 (max 1,64 ms). Les unités d'une souris relative sont comptées comme des pixels ; une tablette ou un pavé est ramené aux pixels logiques de l'écran.
+- `kill-pause` : le raccourci d'un second contexte EIS met en pause 5 fois sur 5 (max 40,59 ms) et ne la lève plus ; seul le clic QEMU sur le libellé la lève.
+- `bg-guard-user` : un clic QEMU sans mouvement dans la seconde qui précède, puis l'activation de la fixture, laissé 10 fois sur 10 avec `"guard":"user"`. `bg-guard-restore` : une activation sans geste rendue 10 fois sur 10 (pire 13,36 ms).
+- En mode arrière-plan, le raccourci continue de basculer la pause (FR-36 : les gestes de l'utilisateur n'y mettent rien en pause) et le libellé ne prend pas de clic.
+- A41 en session complète, mesurée seulement : 40 mouvements sur 40 détectés par soustraction (p50 0,95 ms, max 13,92 ms), aucune injection prise pour physique.
+
+### Verrouillage pendant une action (FR-59)
+
+- Défaut trouvé dans `kde-vm` : le kill switch, sous KDE comme sous GNOME, mettait `Control.cancel` quand l'écran se verrouillait pendant une action. Le dispatcher prenait la requête pour une annulation du client et n'y répondait pas : le client attendait une réponse qui ne venait jamais. `Control.interrupt` arrête l'action et la fait répondre par le texte du verrou, sans pause. Le contrôle `locked` verrouille pendant un `hold_key` : réponse 3,1 ms après `Lock`, serveur non en pause ; le selftest GNOME passe avec le même changement.
+
+### A27 en session complète : validée
+
+- `kde-probe` dans `kde-vm` : EIS, ScreenShot2, script, pointeur et raccourci sans aucun dialogue. Les seules surfaces nouvelles pendant les étapes sont le bureau (type 1) et le panneau (type 2) de plasmashell, posés après le démarrage ; la sonde distingue désormais une fenêtre qui demande (normale, dialogue, utilitaire) d'une surface du shell.
+
+### Saisie hors disposition sous KWin
+
+- En session complète, une espace tapée par le clavier EI entre deux textes de l'interface texte EI est arrivée après le second (`"é ü 😀中文 "`). Un aller-retour EI avant la touche ne suffit pas : GTK applique un commit à sa réception et met une touche en file. Un texte qui contient un caractère hors disposition passe donc entier par l'interface texte, Retour et Tab compris, comme texte : un champ d'une ligne peut les perdre, comme sous GNOME, et `key Return` envoie toujours la touche.
+
+## Mesures d'EP-029 (2026-11-30)
+
+### A46 : accessibilité de Chromium et Electron au lancement (US-113)
+
+- A46 validée. Le lanceur reconnaît un programme Chromium ou Electron à `resources.pak` ou `chrome_100_percent.pak` dans le dossier de son chemin réel : le script `google-chrome-stable` mène à `/opt/google/chrome`, `helium` à `/opt/helium`, et `/usr/share/cursor/cursor` porte les deux fichiers. Le drapeau d'accessibilité de `app_launch` y ajoute `--force-renderer-accessibility` juste après le programme et `ACCESSIBILITY_ENABLED=1` à l'environnement ; un autre programme part inchangé.
+- Cursor ouvert par `app_launch` sur un fichier texte expose son éditeur dans l'arbre : `edit "nc-editor.txt"` avec le texte du fichier (contrôle `electron-a11y`). Sans le drapeau, le même lancement ne donne aucun arbre AT-SPI. `launchApp` et l'ouverture d'un document passent tous deux le drapeau.
+- Chrome réécrit son titre de processus sur la mémoire de son argv et de son environnement : `/proc/<pid>/environ` ne montre plus la variable, et la ligne de commande se lit en une seule chaîne séparée par des espaces. Le contrôle `chromium-a11y` prouve donc la variable sur un faux Chromium (un script à côté d'un `resources.pak`, lancé par `app_launch` et le vrai lanceur), puis le drapeau dans la ligne de commande du vrai Chrome, dont `ui_tree` montre le document de la page de fixture et ses contrôles.
+- Écart avec le texte du critère : un Chrome lancé sans le drapeau après l'activation d'AT-SPI expose un cadre dont tous les enfants sont l'objet nul, un sur `about:blank`, deux sur la page de fixture. La règle retenue est « tous les enfants du cadre sont nuls », pas « un seul enfant nul ». `ui_tree` répond alors « Chrome lancé sans accessibilité : ferme-le et relance-le par app_launch. » (contrôle `chromium-no-a11y`).
+- Un processus navigateur du même dossier sans `--type=` et sans le drapeau dans sa ligne de commande rend le lancement inutile : la nouvelle fenêtre rejoindrait ce processus. `app_launch` refuse alors avant tout démarrage, avec le nom de l'entrée (« Chrome » pour « Google Chrome ») (contrôle `chromium-running`). L'environnement d'un Chrome étant illisible, seul le drapeau compte ; le lanceur ajoute toujours les deux.
+
+### A31 : Chromium recouvert (US-114, US-109)
+
+- Sonde `neo-compute occlusion-probe linux [reps=N]`, lancée par `zig build session -- <famille> exec`. Elle prend la famille de la session (`NC_SESSION`). Chrome ouvre `tests/linux/pages/a31.html` avec son accessibilité, comme `app_launch` (US-113) : une case à cocher dont la page compte les changements, un compteur changé chaque seconde (page lente) ou toutes les 50 ms (page animée). Un serveur `--mode background` du même processus lit et agit, dans cinq situations : en vue, minimisée, sous un leurre d'un autre processus qui laisse 16 px en vue, entièrement dessous, entièrement dessous avec une capture de fenêtre de Chrome en cours (`screenshot` avec `window` avant chaque lecture). Par situation : le compteur lu deux fois à 2,5 s d'écart, puis 10 bascules par `ui_act`, chacune jugée contre la vérité que la sonde tient. Les 50 bascules de chaque page sont comptées par la page, relue en vue à la fin : 50 sur 50 dans chaque passe.
+- GNOME (Mutter), les deux pages pareilles. En vue, bande de 16 px, recouverte avec capture : compteur qui avance, vérité lue en moins de 1 s 10 fois sur 10. Recouverte sans capture et minimisée : compteur figé, vérité lue 0 ou 1 fois sur 10, état lu avant l'action déjà en retard 8 ou 9 fois sur 10. C'est le retard d'une action mesuré sous Windows (US-066) : avant la règle, `ui_act` répondait « vérifié » 9 fois sur 10 à tort.
+- **A31 invalidée sous GNOME** : l'arbre d'un Chrome recouvert ne suit pas les actions sur une page lente, il se fige comme sur une page animée. Le flux ScreenCast d'une capture de fenêtre le fait suivre (Mutter envoie alors ses trames au client).
+- KDE (KWin du Plasma imbriqué, écart de US-105). En vue, bande de 16 px, recouverte, recouverte avec capture : compteur qui avance, vérité en moins de 1 s 10 fois sur 10. Minimisée : compteur figé, vérité 0 fois sur 10, état en retard 9 fois sur 10. **A31 validée sous KDE** pour la fenêtre recouverte : KWin continue de dessiner un client caché. La minimisation le fige.
+- Règles du cœur (`src/core/a11y.zig`). Sous Linux, une fenêtre est Chromium quand `resources.pak` ou `chrome_100_percent.pak` se trouve à côté de l'exécutable de son processus (`/proc/<pid>/exe`, A46). `display.Layer.draws_covered` marque un client qui dessine encore recouvert : sous GNOME une fenêtre qu'un flux de capture enregistre, sous KDE toute fenêtre. Une telle fenêtre recouverte n'est pas figée. Le backend Linux déclare `minimizedChromiumLags` : une fenêtre Chromium minimisée est en retard comme une recouverte, et `ui_act` sur son document web répond « délivré, effet non vérifiable » avec la ligne de la fenêtre minimisée. Les fenêtres minimisées du bureau courant font désormais partie des couches que le backend donne au cœur.
+- Windows inchangé : son backend ne pose jamais `draws_covered` et ne déclare pas `minimizedChromiumLags` (tests `US-114` de `src/core/lag_test.zig`).
+- Avec ces règles, la sonde relancée donne sous GNOME et sous KDE « délivré » 10 fois sur 10 dans chaque situation figée et « vérifié » 10 fois sur 10 dans chaque situation à jour.

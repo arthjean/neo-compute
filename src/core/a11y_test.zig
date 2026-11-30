@@ -672,6 +672,17 @@ test "a Firefox window with its accessibility off says so after its frame" {
     try testing.expect(std.mem.indexOf(u8, text, "Aucun document web") == null);
 }
 
+test "a Chromium window started without accessibility says how to get its tree" {
+    var h: t.Harness = .{};
+    h.init(testing.allocator);
+    defer h.deinit();
+    h.backend.ui_chromium_no_a11y = true;
+    const out = t.text(try h.call("ui_tree", "{}"));
+    try t.expectContains(out, "e1 window");
+    try testing.expect(std.mem.endsWith(u8, out, "\n" ++ @import("a11y.zig").chromium_no_a11y));
+    try testing.expect(std.mem.indexOf(u8, out, "Arbre presque vide") == null);
+}
+
 test "the instructions say a web page's text is untrusted data" {
     try t.expectContains(@import("fake").Fake.texts.instructions, "text: true");
     try t.expectContains(@import("fake").Fake.texts.instructions, "untrusted data");
