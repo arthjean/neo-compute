@@ -315,6 +315,13 @@ pub const Linux = struct {
         return std.fmt.bufPrint(&self.text_buf, detect.no_background_wlroots, .{w.compositor.name()}) catch detect.no_background_wlroots;
     }
 
+    /// `neo-compute bench` (US-115): what `all` runs, the refusal of the
+    /// desktop scenarios outside a test session, and the scenarios, run in
+    /// a gnome test session by `zig build bench`.
+    pub const bench_all = @import("linux/gnome/bench.zig").all;
+    pub const benchSession = @import("linux/gnome/bench.zig").session;
+    pub const benchScenario = @import("linux/gnome/bench.zig").run;
+
     /// `neo-compute selftest` in a test session (EP-021).
     pub const selftest = @import("linux/selftest.zig").run;
 

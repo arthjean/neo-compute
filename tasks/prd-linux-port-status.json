@@ -97,10 +97,10 @@
     {
       "id": "EP-030",
       "title": "Bench Linux",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 1,
-      "stories_done": 0
+      "stories_done": 1
     },
     {
       "id": "EP-031",
@@ -952,7 +952,7 @@
       "id": "US-115",
       "title": "Scénarios Linux et baseline",
       "epic": "EP-030",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
@@ -963,9 +963,9 @@
         "US-103",
         "US-113"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-02",
+      "completed_at": "2026-12-02",
+      "reviewed_at": "2026-12-02"
     },
     {
       "id": "US-116",

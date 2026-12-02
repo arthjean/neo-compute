@@ -57,11 +57,21 @@ pub const Proc = struct {
     running: bool = true,
 
     pub fn start(a: Allocator, io: std.Io, map: *const Environ.Map, name: []const u8, argv: []const []const u8) ?Proc {
+        return startOn(a, io, map, name, argv, true);
+    }
+
+    /// `start` with the process's standard error discarded: Chrome writes
+    /// hundreds of GLib assertions there (the bench's `chrome`, US-115).
+    pub fn startQuiet(a: Allocator, io: std.Io, map: *const Environ.Map, name: []const u8, argv: []const []const u8) ?Proc {
+        return startOn(a, io, map, name, argv, false);
+    }
+
+    fn startOn(a: Allocator, io: std.Io, map: *const Environ.Map, name: []const u8, argv: []const []const u8, stderr: bool) ?Proc {
         var e = map.clone(a) catch return null;
         const path = std.fmt.allocPrint(a, "{s}/nc-selftest-capture-{s}.log", .{ map.get("XDG_RUNTIME_DIR").?, name }) catch return null;
         std.Io.Dir.cwd().deleteFile(io, path) catch {};
         e.put("NC_FIXTURE_LOG", path) catch return null;
-        const child = std.process.spawn(io, .{ .argv = argv, .environ_map = &e, .stdin = .ignore, .stdout = .ignore, .stderr = .inherit }) catch return null;
+        const child = std.process.spawn(io, .{ .argv = argv, .environ_map = &e, .stdin = .ignore, .stdout = .ignore, .stderr = if (stderr) .inherit else .ignore }) catch return null;
         return .{ .child = child, .log = .{ .path = path } };
     }
 

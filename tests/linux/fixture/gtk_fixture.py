@@ -12,6 +12,7 @@ real effect of an action rather than the call that asked for it.
   gtk_fixture.py --role clip [--app-id ID]
   gtk_fixture.py --role marks [--size WxH] [--app-id ID]
   gtk_fixture.py --role notify [--app-id ID]
+  gtk_fixture.py --role many [--count N] [--app-id ID]
 
 The marks role paints solid color rectangles of odd sizes on white, each a
 named control of the layout ("mark:<n>"), so a selftest finds each one in a
@@ -51,6 +52,10 @@ ActionInvoked, the window is focused with that token
 (gtk_window_set_startup_id). "Se présenter" calls gtk_window_present, for
 which GTK asks Mutter for a token of its own. "Inactif" is never enabled.
 Each step is logged.
+
+The many role opens N small windows, "Fenêtre <i> neo-compute" (1 to N,
+--count, 50 by default), and logs "many" once every one of them is mapped:
+the desktop of 50 windows the window_list budget is stated for (US-115).
 
 The canvas role is one drawing area filling the window, which logs its
 pointer motions, clicks and releases in its own coordinates (EP-024).
@@ -631,6 +636,7 @@ class Args:
         self.size = None
         self.min_size = None
         self.animate = False
+        self.count = 50
         i = 0
         while i < len(argv):
             a = argv[i]
@@ -651,6 +657,9 @@ class Args:
                 w, _, h = argv[i + 1].partition("x")
                 self.min_size = (int(w), int(h))
                 i += 1
+            elif a == "--count" and i + 1 < len(argv):
+                self.count = int(argv[i + 1])
+                i += 1
             elif a == "--fullscreen":
                 self.fullscreen = True
             elif a == "--animate":
@@ -658,8 +667,8 @@ class Args:
             else:
                 raise SystemExit(f"argument inconnu : {a}\n" + __doc__)
             i += 1
-        if self.role not in ("main", "decoy", "canvas", "swatch", "clip", "marks", "notify"):
-            raise SystemExit("--role attend main, decoy, canvas, swatch, clip, marks ou notify")
+        if self.role not in ("main", "decoy", "canvas", "swatch", "clip", "marks", "notify", "many"):
+            raise SystemExit("--role attend main, decoy, canvas, swatch, clip, marks, notify ou many")
         if self.role == "decoy" and self.app_id == "org.neocompute.Fixture":
             self.app_id = "org.neocompute.Decoy"
         if self.role == "canvas" and self.app_id == "org.neocompute.Fixture":
@@ -672,6 +681,8 @@ class Args:
             self.app_id = "org.neocompute.Clip"
         if self.role == "notify" and self.app_id == "org.neocompute.Fixture":
             self.app_id = "org.neocompute.Notifier"
+        if self.role == "many" and self.app_id == "org.neocompute.Fixture":
+            self.app_id = "org.neocompute.Many"
 
 
 def on_signal(number, callback):
@@ -699,12 +710,35 @@ def close_popovers(keep):
     return True
 
 
+def open_many(app, args, log, keep):
+    """The many role: `args.count` small titled windows, "many" logged once
+    each one is mapped."""
+    mapped = []
+
+    def on_map(window):
+        mapped.append(window)
+        if len(mapped) == args.count:
+            log.write("many", count=len(mapped))
+
+    for i in range(1, args.count + 1):
+        window = Gtk.ApplicationWindow(application=app)
+        window.set_title(f"Fenêtre {i} neo-compute")
+        window.set_default_size(220, 120)
+        window.set_child(Gtk.Label(label=f"Fenêtre {i}"))
+        window.connect("map", on_map)
+        keep.append(window)
+        window.present()
+
+
 def main():
     args = Args(sys.argv[1:])
     log = Log(os.environ.get("NC_FIXTURE_LOG"))
     app = Gtk.Application(application_id=args.app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
     keep = []
-    app.connect("activate", lambda a: keep.append(Fixture(a, args, log)))
+    if args.role == "many":
+        app.connect("activate", lambda a: open_many(a, args, log, keep))
+    else:
+        app.connect("activate", lambda a: keep.append(Fixture(a, args, log)))
     on_signal(15, app.quit)
     if args.role == "swatch":
         on_signal(10, lambda: all(f.toggle_animation() for f in keep))

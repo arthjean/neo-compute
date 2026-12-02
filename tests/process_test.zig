@@ -527,3 +527,40 @@ test "the Linux server forks its application launcher at start, which holds none
     try testing.expect(dead(launcher));
     try testing.expect(took_ms < 100);
 }
+
+test "the Linux bench refuses its desktop scenarios outside a test session with code 2, and runs transport and diff anywhere" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [1024]u8 = undefined;
+    const home = path_buf[0..try tmp.dir.realPath(io, &path_buf)];
+    var env = try testEnv(gpa, home);
+    defer env.deinit();
+    _ = env.swapRemove("NC_SESSION");
+    const refused = "bench Linux : les scénarios de bureau tournent dans une session isolée, lance zig build bench.";
+    const Case = struct { argv: []const []const u8, session: ?[]const u8, code: u8 };
+    const cases = [_]Case{
+        .{ .argv = &.{ "bench", "capture" }, .session = null, .code = 2 },
+        .{ .argv = &.{"bench"}, .session = null, .code = 2 },
+        .{ .argv = &.{ "bench", "click" }, .session = null, .code = 2 },
+        // NC_SESSION alone is not a test session: its XDG_RUNTIME_DIR is
+        // not one of the launcher's.
+        .{ .argv = &.{ "bench", "screenshot" }, .session = "gnome", .code = 2 },
+        .{ .argv = &.{ "bench", "diff", "--iterations", "5" }, .session = null, .code = 0 },
+        .{ .argv = &.{ "bench", "transport", "--iterations", "5" }, .session = null, .code = 0 },
+    };
+    for (cases) |c| {
+        if (c.session) |s| try env.put("NC_SESSION", s) else _ = env.swapRemove("NC_SESSION");
+        var argv: [6][]const u8 = undefined;
+        argv[0] = options.server_exe;
+        @memcpy(argv[1..][0..c.argv.len], c.argv);
+        const r = try std.process.run(gpa, io, .{ .argv = argv[0 .. 1 + c.argv.len], .environ_map = &env });
+        defer gpa.free(r.stdout);
+        defer gpa.free(r.stderr);
+        errdefer std.debug.print("bench {s}: {s}\n", .{ c.argv[c.argv.len - 1], r.stderr });
+        try testing.expectEqual(std.process.Child.Term{ .exited = c.code }, r.term);
+        try testing.expectEqual(c.code == 2, std.mem.indexOf(u8, r.stderr, refused) != null);
+    }
+}

@@ -58,6 +58,47 @@ test "settling time is reported as its own stage and kept out of the total" {
     try testing.expectEqual(@as(u64, std.time.ns_per_ms), ok.total.p95_ns);
 }
 
+test "a whole-call scenario's total is its call, the settling and the stages inside dispatch counted once" {
+    const Scenario = struct {
+        pub const whole_call = true;
+        pub fn step(_: *@This(), t: *timing.Timings) !void {
+            const set = struct {
+                fn f(tt: *timing.Timings, s: timing.Stage, ms: u64) void {
+                    tt.ns[@backingInt(s)] = ms * std.time.ns_per_ms;
+                    tt.used[@backingInt(s)] = true;
+                }
+            }.f;
+            set(t, .parse, 1);
+            // dispatch encloses accessibility and the settling, and 2 ms no
+            // stage names (a backend round trip).
+            set(t, .dispatch, 12);
+            set(t, .accessibility, 6);
+            set(t, .settle, 4);
+            set(t, .serialize, 1);
+            set(t, .write, 1);
+        }
+    };
+    var s: Scenario = .{};
+    const ok = (try bench.measure(testing.allocator, testing.io, &s, 10, null)).ok;
+    try testing.expectEqual(@as(u64, 11 * std.time.ns_per_ms), ok.total.p95_ns);
+}
+
+test "a scenario of the backend's own list is known, and `all` runs that list" {
+    const Own = struct {
+        pub const bench_all = [_][]const u8{ "transport", "click" };
+    };
+    try testing.expect(bench.knownName(Own, "click"));
+    try testing.expect(bench.knownName(Own, "capture"));
+    try testing.expect(!bench.knownName(Fake, "click"));
+    const results = try bench.run(Own, Fake, testing.allocator, testing.io, "all", 5);
+    defer testing.allocator.free(results);
+    try testing.expectEqual(@as(usize, 2), results.len);
+    try testing.expect(results[0].outcome == .ok);
+    try testing.expectEqualStrings("click", results[1].name);
+    try testing.expect(results[1].outcome == .unsupported);
+    try testing.expectError(error.UnknownScenario, bench.run(Fake, Fake, testing.allocator, testing.io, "click", 1));
+}
+
 test "application scenarios run only on request" {
     const results = try bench.run(Fake, Fake, testing.allocator, testing.io, "chrome", 1);
     defer testing.allocator.free(results);
@@ -181,18 +222,24 @@ test "a baseline of another OS than the host is refused by name" {
     try testing.expectEqual(@as(?[]const u8, null), try bench.osMismatch(a, "{\"os\":\"linux\"}", "linux"));
 }
 
-test "the repository baselines: bench/baseline.json is Windows, bench/baseline-linux.json is Linux with transport and diff" {
+test "the repository baselines: bench/baseline.json is Windows, bench/baseline-linux.json is Linux with the scenarios of the Linux bench" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     try testing.expectEqualStrings("windows", try bench.baselineOs(a, @embedFile("baseline_windows")));
     const linux = @embedFile("baseline_linux");
     try testing.expectEqualStrings("linux", try bench.baselineOs(a, linux));
+    // US-115: what `all` runs in a gnome test session, each scenario in
+    // the three sections.
+    const want = [_][]const u8{ "transport", "diff", "capture", "screenshot", "window_list", "ui_tree", "window_set", "apps-catalog", "apps", "marks", "click", "chrome", "bg-act", "bg-settle", "bg-capture" };
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, linux, .{});
-    var names = v.object.get("reference_p95_us").?.object.iterator();
-    var count: usize = 0;
-    while (names.next()) |e| : (count += 1) try testing.expect(std.mem.eql(u8, e.key_ptr.*, "transport") or std.mem.eql(u8, e.key_ptr.*, "diff"));
-    try testing.expectEqual(@as(usize, 2), count);
+    for ([_][]const u8{ "reference_p95_us", "reference_p50_us", "passes_p95_us" }) |section| {
+        const o = v.object.get(section).?.object;
+        try testing.expectEqual(want.len, o.count());
+        for (want) |name| try testing.expect(o.get(name) != null);
+    }
+    // `click` has a reference and no absolute budget (no requirement).
+    for (bench.budgets) |b| try testing.expect(!std.mem.eql(u8, b.scenario, "click"));
 }
 
 test "a baseline keeps the worst p95 and p50 of its runs, and the p95 of each" {

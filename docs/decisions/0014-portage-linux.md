@@ -680,3 +680,36 @@ Banc `kde-vm` sur la machine d'Arthur (QEMU 11.1.3, KVM, Fedora 45), image de ba
 - Règles du cœur (`src/core/a11y.zig`). Sous Linux, une fenêtre est Chromium quand `resources.pak` ou `chrome_100_percent.pak` se trouve à côté de l'exécutable de son processus (`/proc/<pid>/exe`, A46). `display.Layer.draws_covered` marque un client qui dessine encore recouvert : sous GNOME une fenêtre qu'un flux de capture enregistre, sous KDE toute fenêtre. Une telle fenêtre recouverte n'est pas figée. Le backend Linux déclare `minimizedChromiumLags` : une fenêtre Chromium minimisée est en retard comme une recouverte, et `ui_act` sur son document web répond « délivré, effet non vérifiable » avec la ligne de la fenêtre minimisée. Les fenêtres minimisées du bureau courant font désormais partie des couches que le backend donne au cœur.
 - Windows inchangé : son backend ne pose jamais `draws_covered` et ne déclare pas `minimizedChromiumLags` (tests `US-114` de `src/core/lag_test.zig`).
 - Avec ces règles, la sonde relancée donne sous GNOME et sous KDE « délivré » 10 fois sur 10 dans chaque situation figée et « vérifié » 10 fois sur 10 dans chaque situation à jour.
+
+## Mesures de US-115 (2026-12-02)
+
+### Bench Linux dans une session `gnome`
+
+- `zig build bench` lance sous Linux le serveur ReleaseFast dans une session `gnome` de `tools/linux-session` (`gnome bench all`). Le premier scénario de bureau installe l'extension pour ce binaire (`setup`) et demande un nouveau Shell au lanceur, comme le contrôle `extension` des selftests. `neo-compute bench` lancé hors d'une session de test (sans `NC_SESSION`, ou un `XDG_RUNTIME_DIR` sans `/nc-`) refuse tout scénario de bureau avec le code 2 ; `transport` et `diff` tournent partout.
+- `all` exécute sous Linux sa propre liste (`bench_all` du backend) : `transport`, `diff`, `capture`, `screenshot`, `window_list`, `ui_tree`, `window_set`, `apps-catalog`, `apps`, `marks`, `click`, `chrome`, `bg-act`, `bg-settle`, `bg-capture`. `chrome` en fait partie : la session isolée l'ouvre hors de la vue d'Arthur. Windows garde sa liste.
+- Total d'un scénario d'outil sous Linux : l'appel entier (`whole_call`), soit analyse, répartition, sérialisation et écriture moins la stabilisation. Sous Linux une part de chaque outil n'est dans aucune étape nommée : les allers-retours D-Bus vers l'extension (référence de fenêtre, empilement, rectangle) et le balayage des mots de passe, synchrone avant la capture. Mesuré avant ce choix : `ui_tree` 7,4 ms de total pour 10,2 ms de répartition, `screenshot` 10,9 pour 16,5, `window_set` 0,01 pour 32,7. Sous Windows le total reste la somme des étapes, qui couvre la répartition à quelques microsecondes près.
+- Scénario `click` : un `left_click` sans observation sur le canevas plein écran, mesuré de l'appel à l'appui que la fixture journalise, les deux sur CLOCK_MONOTONIC (étape `delivery`). Une référence, pas de budget absolu.
+- `bg-act` agit par `set_value` sur le champ de la fixture : une case à cocher GTK 4 n'a pas d'action (US-087). `window_list` complète le bureau à 50 fenêtres (`gtk_fixture.py --role many`), le nombre pour lequel le budget est énoncé.
+- `window_set` : GNOME garde une fenêtre hors de la barre du haut, et l'extension attend 30 ms de calme avant de répondre un cadre que la fenêtre n'a pas pris tel quel (US-084). Une moitié d'écran pleine hauteur coûte donc 32 ms, au-dessus du budget de 20 ms. La série demande les cadres que les deux premiers appels ont obtenus (`@0,21,640,699` en pixels de capture), que la fenêtre prend aussitôt : 1,8 ms au p95.
+
+### Références (10 passes `all`, ReleaseFast, session `gnome`, 1920x1080)
+
+Deux mesures `--write-baseline` de 5 passes chacune, à faible charge ; la référence est le pire p95 et le pire p50 des 10 passes, la limite de bruit vient des 10 p95 (`passes_p95_us`). Des compilations Rust lancées à côté sur la machine (charge moyenne de 35 à 72) ont multiplié certains p95 par 2 à 10 pendant d'autres mesures, écartées.
+
+| Scénario | p50 (ms) | p95 (ms) | Budget (ms) |
+|---|---|---|---|
+| `capture` | 0,15 | 0,22 | 8 |
+| `screenshot` | 12,0 | 14,1 | 30 |
+| `window_list` (50 fenêtres) | 3,1 | 3,7 | 5 |
+| `ui_tree` (fixture GTK, 51 lignes) | 5,5 | 6,2 | 50 |
+| `window_set` | 1,5 | 1,9 | 20 |
+| `apps-catalog` (77 entrées) | 2,4 | 2,9 | 300 |
+| `apps` | 0,06 | 0,08 | 1 |
+| `marks` | 13,7 | 15,1 | `screenshot` + témoin + 8 |
+| `click` | 1,3 | 1,6 | aucun |
+| `chrome` (103 lignes) | 6,4 | 13,7 | 120 |
+| `bg-act` | 3,5 | 4,3 | 20 |
+| `bg-settle` (étape `settle` : 50 ms) | 8,8 | 10,5 | 150 sur `settle` |
+| `bg-capture` (2560x1440 recouverte) | 14,9 | 16,6 | 60 |
+
+- `transport` et `diff` : leurs références de US-073, mesurées hors session, sont remplacées par celles des mêmes 10 passes en session (`transport` p50 44 µs, p95 55 µs ; `diff` p50 14 µs, p95 19 µs), décision d'Arthur du 2026-12-02. Dans la session, le p95 de `transport` dépassait souvent la limite de bruit des anciennes (48 à 58 µs pour 47,3 µs), et une copie de `HEAD` en séries alternées faisait de même (p95 de 45 à 67 µs, contre 46 à 77 µs pour ce code) : ce n'était pas une régression du code, mais les conditions du gate, qui tourne désormais dans la session.

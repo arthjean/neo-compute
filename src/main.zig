@@ -33,8 +33,9 @@ const usage =
     \\usage: neo-compute [serve] [--trace] [--screenshot-size 1024..1920] [--mode a11y|vision|background]
     \\                   [--policy FILE] [--rearm-key COMBO] [--capture auto|gdi] [--no-indicator]
     \\                   [--physical-input evdev]   (Linux: read the mice and touchpads of /dev/input)
-    \\       neo-compute bench <all|transport|diff|capture|capture-gdi|snapshot|screenshot|window_list|ui_tree|settle|marks|bg-act|bg-settle|bg-capture|APP>
+    \\       neo-compute bench <all|transport|diff|capture|capture-gdi|snapshot|screenshot|window_list|ui_tree|settle|window_set|marks|click|bg-act|bg-settle|bg-capture|APP>
     \\                         [--iterations N] [--check BASELINE.json] [--write-baseline FILE] [--capture auto|gdi]
+    \\                         (Linux: desktop scenarios run in a gnome test session, through zig build bench)
     \\       neo-compute selftest [--capture auto|gdi] [--real-session]
     \\       neo-compute selftest --background
     \\       neo-compute setup [--uninstall]
@@ -408,6 +409,18 @@ fn benchCommand(init: std.process.Init, args: []const [:0]const u8) !u8 {
             return 2;
         }
     }
+
+    if (!std.mem.eql(u8, which, "all") and !bench.knownName(Backend, which)) {
+        std.debug.print("neo-compute bench: unknown scenario `{s}`\n{s}", .{ which, usage });
+        return 2;
+    }
+    // US-115: a backend whose desktop scenarios run in a test session of
+    // their own refuses them anywhere else, before anything runs, and
+    // otherwise learns the session they run in.
+    if (@hasDecl(Backend, "benchSession")) if (Backend.benchSession(init.environ_map, which)) |why| {
+        std.debug.print("{s}\n", .{why});
+        return 2;
+    };
 
     // A baseline of another OS holds nothing of this host (US-073): refused
     // before any scenario runs.

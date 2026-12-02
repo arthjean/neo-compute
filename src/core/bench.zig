@@ -118,9 +118,25 @@ fn stats(samples: []u64, allocations: u64) Stats {
     };
 }
 
+/// Whether the scenario's total is its whole call: a scenario type that
+/// declares `whole_call = true` (US-115). Its total is parse, dispatch,
+/// serialization and write, less the settling inside dispatch, so that a
+/// backend call no stage names still counts: under Linux the D-Bus round
+/// trips of a tool to the extension (window references, stacking,
+/// rectangles) and the password scan done before the capture. Otherwise
+/// the total is the sum of the named stages, dispatch apart.
+fn wholeCall(comptime P: type) bool {
+    const T = switch (@typeInfo(P)) {
+        .pointer => |p| p.child,
+        else => P,
+    };
+    return @hasDecl(T, "whole_call") and T.whole_call;
+}
+
 /// Runs `scenario.step` `iterations` times. Sample buffers are allocated
 /// before the loop so measurement itself does not allocate.
 pub fn measure(gpa: std.mem.Allocator, io: Io, scenario: anytype, iterations: usize, counter: ?*const CountingAllocator) !Outcome {
+    const whole = comptime wholeCall(@TypeOf(scenario));
     const n = @max(iterations, 1);
     const per_stage = try gpa.alloc(u64, n * stage_count);
     defer gpa.free(per_stage);
@@ -141,6 +157,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, scenario: anytype, iterations: us
             // settle waits on the application, not on neo-compute (US-015).
             if (s != @backingInt(Stage.dispatch) and s != @backingInt(Stage.settle)) total += t.ns[s];
         }
+        if (whole) total = (t.get(.parse) + t.get(.dispatch) + t.get(.serialize) + t.get(.write)) -| t.get(.settle);
         totals[i] = total;
     }
     var out: [stage_count]?Stats = @splat(null);
@@ -615,19 +632,33 @@ pub fn writeBaseline(passes: []const []const Result, os: []const u8, w: *Io.Writ
 pub const scenario_names = [_][]const u8{ "transport", "diff", "capture", "capture-gdi", "snapshot", "screenshot", "window_list", "ui_tree", "settle", "window_set", "apps-catalog", "apps", "marks", "bg-act", "bg-settle", "bg-capture" };
 
 /// Scenarios that open applications on the desktop: run on request only
-/// (`neo-compute bench chrome`), never by `all`.
+/// (`neo-compute bench chrome`), never by `scenario_names`' `all`.
 pub const app_scenarios = [_][]const u8{ "notepad", "notepad-menu", "explorer", "settings", "calculator", "chrome", "chrome-text", "firefox", "firefox-msaa", "vscode", "app_launch" };
+
+/// The scenarios `all` runs on `Backend`: its own list (`bench_all`)
+/// where it declares one, else `scenario_names`. A backend whose desktop
+/// scenarios run in a test session of their own runs its application
+/// scenarios there too (US-115).
+pub fn allNames(comptime Backend: type) []const []const u8 {
+    return if (@hasDecl(Backend, "bench_all")) &Backend.bench_all else &scenario_names;
+}
+
+/// Whether `name` is a scenario of `Backend` (`all` aside).
+pub fn knownName(comptime Backend: type, name: []const u8) bool {
+    inline for (.{ allNames(Backend), &scenario_names, &app_scenarios }) |list| {
+        for (list) |n| if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
 
 /// Runs `which` ("all" or one scenario name). Platform scenarios come from
 /// `Backend.benchScenario`; a backend without them reports them unsupported.
 /// `Stub` is the fake backend the `transport` scenario runs on.
 pub fn run(comptime Backend: type, comptime Stub: type, gpa: std.mem.Allocator, io: Io, which: []const u8, iterations: ?usize) ![]Result {
     var results: std.ArrayList(Result) = .empty;
-    var known = std.mem.eql(u8, which, "all");
-    for (scenario_names ++ app_scenarios, 0..) |name, index| {
-        const explicit = std.mem.eql(u8, which, name);
-        if (!explicit and (index >= scenario_names.len or !std.mem.eql(u8, which, "all"))) continue;
-        known = true;
+    const one = [_][]const u8{which};
+    const names: []const []const u8 = if (std.mem.eql(u8, which, "all")) allNames(Backend) else if (knownName(Backend, which)) &one else return error.UnknownScenario;
+    for (names) |name| {
         var counter: CountingAllocator = .init(gpa);
         const outcome: Outcome = if (std.mem.eql(u8, name, "transport")) blk: {
             const T = Transport(Stub);
@@ -657,6 +688,5 @@ pub fn run(comptime Backend: type, comptime Stub: type, gpa: std.mem.Allocator, 
             .{ .unsupported = "not available on this backend" };
         try results.append(gpa, .{ .name = name, .outcome = outcome });
     }
-    if (!known) return error.UnknownScenario;
     return results.toOwnedSlice(gpa);
 }

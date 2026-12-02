@@ -169,7 +169,7 @@ pub fn build(b: *std.Build) void {
     // Headless test sessions isolated from the real one (US-074 to US-076):
     // `zig build session -- <famille> exec -- <commande>`, or
     // `zig build session -- <famille> <arguments de neo-compute>`.
-    if (os == .linux and b.graph.host.result.os.tag == .linux) addLinuxSession(b, exe, test_step, filters);
+    const session_tool: ?*std.Build.Step.Compile = if (os == .linux and b.graph.host.result.os.tag == .linux) addLinuxSession(b, exe, test_step, filters) else null;
 
     if (os == .windows) {
         // The generated bindings compile and link in full.
@@ -279,9 +279,20 @@ pub fn build(b: *std.Build) void {
     }
 
     // Bench on an optimized build: `zig build bench -- --check bench/baseline.json`.
+    // Under Linux the ReleaseFast server runs it in a gnome test session of
+    // tools/linux-session, the only place its desktop scenarios run
+    // (US-115): `zig build bench -- --check bench/baseline-linux.json`.
     const bench_exe = addServer(b, &win32, target, .ReleaseFast, fake_backend);
-    const bench_run = b.addRunArtifact(bench_exe);
-    bench_run.addArgs(&.{ "bench", "all" });
+    const bench_run = if (session_tool != null and !fake_backend) blk: {
+        const r = b.addRunArtifact(session_tool.?);
+        r.setCwd(b.path("."));
+        r.addArgs(&.{ "--log-dir", ".zig-cache/linux-session", "--server" });
+        r.addArtifactArg(bench_exe);
+        r.addArgs(&.{ "gnome", "bench", "all" });
+        r.stdio = .inherit;
+        break :blk r;
+    } else b.addRunArtifact(bench_exe);
+    if (session_tool == null or fake_backend) bench_run.addArgs(&.{ "bench", "all" });
     bench_run.addPassthruArgs();
     bench_run.has_side_effects = true;
     // The explorer scenario runs the C witness probe from zig-out/bin.
@@ -763,7 +774,7 @@ const Protocols = struct {
 /// tools/linux-session, built for the host and installed as
 /// zig-out/bin/linux-session (`start`, `exec <id>`, `stop <id>` for the
 /// evals), its `session` step, and its tests in `zig build test`.
-fn addLinuxSession(b: *std.Build, server: *std.Build.Step.Compile, test_step: *std.Build.Step, filters: []const []const u8) void {
+fn addLinuxSession(b: *std.Build, server: *std.Build.Step.Compile, test_step: *std.Build.Step, filters: []const []const u8) *std.Build.Step.Compile {
     const mod = b.createModule(.{ .root_source_file = b.path("tools/linux-session/main.zig"), .target = b.graph.host, .optimize = .Debug });
     const tool = b.addExecutable(.{ .name = "linux-session", .root_module = mod });
     b.installArtifact(tool);
@@ -802,4 +813,5 @@ fn addLinuxSession(b: *std.Build, server: *std.Build.Step.Compile, test_step: *s
     session_run.setCwd(b.path("."));
     session_run.has_side_effects = true;
     test_step.dependOn(&session_run.step);
+    return tool;
 }
