@@ -418,7 +418,10 @@ cursor by 6 px once. Run them one at a time.
   `ACCESSIBILITY_ENABLED=1`, and a window's process is judged the same way
   through `/proc/<pid>/exe`. Chrome writes its title over its argv and
   environment: its environment cannot be read, its command line reads as
-  one string. `neo-compute occlusion-probe linux`, run through
+  one string. `app_launch` refuses while a browser process of the same
+  program runs without the flag and holds a file under the launch's
+  profile (`--user-data-dir`, else HOME); its `chrome_crashpad_handler`
+  processes are not browsers. `neo-compute occlusion-probe linux`, run through
   `zig build session -- <famille> exec`, measures whether a covered,
   minimized or capture-recorded Chrome's tree follows `ui_act` (about
   10 min). Mutter freezes a covered Chrome unless a window ScreenCast

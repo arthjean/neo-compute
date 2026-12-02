@@ -51,6 +51,18 @@ const T = struct {
         return std.fmt.allocPrint(t.a, f, v) catch "";
     }
 
+    /// The first window whose title starts with `prefix`, 20 s at most.
+    fn windowStarting(t: *T, prefix: []const u8) ?struct { handle: u64, title: []const u8 } {
+        const until = sock.nowNs() + 20 * std.time.ns_per_s;
+        while (sock.nowNs() < until) {
+            t.backend.clearGap();
+            const wins = t.backend.listWindows(t.a, false) catch &.{};
+            for (wins) |w| if (std.mem.startsWith(u8, w.title, prefix)) return .{ .handle = w.handle, .title = w.title };
+            t.io.sleep(.fromMilliseconds(50), .awake) catch {};
+        }
+        return null;
+    }
+
     /// A window titled `title` gone, 5 s at most.
     fn waitGone(t: *T, title: []const u8) void {
         const until = sock.nowNs() + 5 * std.time.ns_per_s;
@@ -115,6 +127,9 @@ fn chromeControls(t: *T) void {
         defer {
             _ = linux.kill(pid, linux.SIG.TERM);
             t.waitGone(window_title);
+            // The next Chrome opens this profile: this one must have let
+            // it go, or that one would join it.
+            waitExited(t, pid);
         }
         // Chrome writes its title over its argv and environment: the
         // flag still reads in the joined command line, the variable is
@@ -133,14 +148,17 @@ fn chromeControls(t: *T) void {
         if (tree.is_error) return r.fail(name, "no fixture button in Chrome's tree: {s}", .{tree.text});
         const full = t.tool("ui_tree", t.args("{{\"window\":\"0x{x}\"}}", .{h}));
         if (std.mem.indexOf(u8, full.text, "document") == null) return r.fail(name, "no web document in ui_tree: {s}", .{full.text});
-        r.ok(name, "app_launch gave a program with resources.pak beside it {s} first and {s}; started {s} with the flag, ui_tree shows the fixture page's document and ui_find its button ({s})", .{ launch.chromium_flag, launch.chromium_env, chrome_program, std.mem.trim(u8, lastLine(tree.text), " ") });
+        // That Chrome, its crash handlers among its processes, is not one
+        // running without accessibility: a second app_launch of it goes.
+        const dir = launch.chromiumDir(t.a, chrome_program).?;
+        if (launch.browserWithoutA11y(t.a, dir, profile)) return r.fail(name, "a Chrome started with the flag reads as one without accessibility: a second app_launch would be refused", .{});
+        r.ok(name, "app_launch gave a program with resources.pak beside it {s} first and {s}; started {s} with the flag, ui_tree shows the fixture page's document and ui_find its button ({s}); no process of it reads as a browser without accessibility", .{ launch.chromium_flag, launch.chromium_env, chrome_program, std.mem.trim(u8, lastLine(tree.text), " ") });
     }
 
-    // chromium-no-a11y, then chromium-running with it open.
-    const profile2 = std.fs.path.join(t.a, &.{ cache, "nc-chromium-plain" }) catch return;
-    cwd.deleteTree(t.io, profile2) catch {};
+    // chromium-no-a11y, then chromium-running with it open: on the
+    // entry's profile, the one a new window of the entry would join.
     var argv: std.ArrayList([]const u8) = .empty;
-    argv.appendSlice(t.a, &.{ chrome_program, t.args("--user-data-dir={s}", .{profile2}) }) catch return;
+    argv.appendSlice(t.a, &.{ chrome_program, t.args("--user-data-dir={s}", .{profile}) }) catch return;
     var flags = std.mem.tokenizeScalar(u8, chrome_flags, ' ');
     while (flags.next()) |f| argv.append(t.a, f) catch return;
     argv.append(t.a, t.args("file://{s}", .{page})) catch return;
@@ -234,12 +252,15 @@ fn electronControl(t: *T) void {
     const got = t.tool("app_launch", t.args("{{\"path\":\"{s}\",\"observe\":\"none\"}}", .{file}));
     if (got.is_error) return r.fail(name, "app_launch {s}: {s}", .{ file, got.text });
     const pid = pidOf(got.text) orelse return r.fail(name, "no pid in {s}", .{got.text});
-    const title = "nc-editor.txt - Cursor";
+    // The product name after the file's changes with Cursor's releases
+    // ("nc-editor.txt - Grok Build" from 3.32): the file's name decides.
+    const prefix = "nc-editor.txt - ";
+    const win = t.windowStarting(prefix) orelse return r.fail(name, "Cursor's window on the file did not show (no title starting with \"{s}\")", .{prefix});
     defer {
         _ = linux.kill(pid, linux.SIG.TERM);
-        t.waitGone(title);
+        t.waitGone(win.title);
     }
-    const h = gs.handleOf(t.backend, t.a, t.io, title) orelse return r.fail(name, "Cursor's window on the file did not show", .{});
+    const h = win.handle;
     var found: gs.Answer = .{ .text = "", .is_error = true };
     const until = sock.nowNs() + 20 * std.time.ns_per_s;
     while (sock.nowNs() < until) {
@@ -249,6 +270,17 @@ fn electronControl(t: *T) void {
     }
     if (found.is_error or std.mem.indexOf(u8, found.text, editor_text) == null) return r.fail(name, "no editor holding the file's text in Cursor's tree: {s}", .{found.text});
     r.ok(name, "Cursor started by app_launch on a text file, with the flag (resources.pak beside {s}): its editor is in the tree, \"{s}\" (A46)", .{ cursor, std.mem.trim(u8, lastLine(found.text), " ") });
+}
+
+/// Process `pid` gone (its executable no longer readable: exited, a
+/// zombie included), 5 s at most.
+fn waitExited(t: *T, pid: i32) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const link = std.fmt.allocPrintSentinel(t.a, "/proc/{d}/exe", .{pid}, 0) catch return;
+    const until = sock.nowNs() + 5 * std.time.ns_per_s;
+    while (sock.nowNs() < until) : (t.io.sleep(.fromMilliseconds(50), .awake) catch {}) {
+        if (linux.errno(linux.readlink(link, &buf, buf.len)) != .SUCCESS) return;
+    }
 }
 
 fn lastLine(text: []const u8) []const u8 {

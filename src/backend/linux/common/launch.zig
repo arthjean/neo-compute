@@ -186,7 +186,7 @@ pub fn handle(arena: Allocator, env: *const Environ.Map, bytes: []const u8, runn
     var argv = cmd.argv;
     var a11y_env: []const []const u8 = &.{};
     if (req.chromium_a11y) if (chromiumDir(arena, cmd.program)) |dir| {
-        if (runner.runningWithoutA11y(arena, dir)) return refusal(arena, "{s} tourne déjà sans accessibilité : la nouvelle fenêtre rejoint ce processus. Ferme {s} puis relance-le par app_launch.", .{ shortName(e), shortName(e) });
+        if (runner.runningWithoutA11y(arena, dir, profileRoot(argv, env))) return refusal(arena, "{s} tourne déjà sans accessibilité : la nouvelle fenêtre rejoint ce processus. Ferme {s} puis relance-le par app_launch.", .{ shortName(e), shortName(e) });
         const with = arena.alloc([]const u8, argv.len + 1) catch return refusal(arena, "Lanceur : mémoire insuffisante. Aucune application lancée.", .{});
         with[0] = argv[0];
         with[1] = chromium_flag;
@@ -220,6 +220,18 @@ pub fn chromiumDir(arena: Allocator, program: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Where the profile a launch of `argv` opens lies: its `--user-data-dir`,
+/// else somewhere under the launcher's HOME (Chrome's `~/.config`, an
+/// Electron application's userData). A new window joins only a browser
+/// process of that profile: one of another session (a test session's own
+/// HOME) or of another `--user-data-dir` starts apart. Null without HOME:
+/// every browser process of the program counts.
+pub fn profileRoot(argv: []const []const u8, env: *const Environ.Map) ?[]const u8 {
+    const flag = "--user-data-dir=";
+    for (argv[1..]) |a| if (std.mem.startsWith(u8, a, flag)) return std.mem.trimEnd(u8, a[flag.len..], "/");
+    return if (env.get("HOME")) |h| std.mem.trimEnd(u8, h, "/") else null;
+}
+
 /// The name the refusal gives: Chrome for Google Chrome, else the entry's.
 fn shortName(e: desktop.Entry) []const u8 {
     if (std.mem.startsWith(u8, e.name, "Google ")) return e.name["Google ".len..];
@@ -227,13 +239,16 @@ fn shortName(e: desktop.Entry) []const u8 {
 }
 
 /// Whether a browser process of the Chromium program in `dir` runs
-/// without accessibility: its executable in `dir`, no `--type=` (a
-/// renderer or a helper) and no flag in its command line. Chromium writes
+/// without accessibility: its executable in `dir` and not the crash
+/// handler, no `--type=` (a renderer or a helper) and no flag in its
+/// command line, and, given `profile` (`profileRoot`), a file of its own
+/// open under it: its environment is lost (below), the files its profile
+/// keeps open tell which profile it serves. Chromium writes
 /// its process title over its argv and environment: the command line then
 /// reads as one string joined by spaces, and the environment is lost, so
 /// the flag alone tells (the launcher always adds both). Only this user's
 /// processes are readable.
-pub fn browserWithoutA11y(arena: Allocator, dir: []const u8) bool {
+pub fn browserWithoutA11y(arena: Allocator, dir: []const u8, profile: ?[]const u8) bool {
     const proc_fd = linux.open("/proc", .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
     if (linux.errno(proc_fd) != .SUCCESS) return false;
     defer _ = linux.close(@intCast(proc_fd));
@@ -247,20 +262,91 @@ pub fn browserWithoutA11y(arena: Allocator, dir: []const u8) bool {
             off += d.reclen;
             const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&d.name)), 0);
             const pid = std.fmt.parseInt(u32, name, 10) catch continue;
-            if (browserWithout(arena, pid, dir)) return true;
+            if (browserWithout(arena, pid, dir, profile)) return true;
         }
     }
 }
 
-fn browserWithout(arena: Allocator, pid: u32, dir: []const u8) bool {
+fn browserWithout(arena: Allocator, pid: u32, dir: []const u8, profile: ?[]const u8) bool {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const exe_link = std.fmt.allocPrintSentinel(arena, "/proc/{d}/exe", .{pid}, 0) catch return false;
     const n = linux.readlink(exe_link, &buf, buf.len);
     if (linux.errno(n) != .SUCCESS) return false;
     const exe = buf[0..n];
     if (!std.mem.eql(u8, std.fs.path.dirname(exe) orelse "", dir)) return false;
+    if (!browserExe(exe)) return false;
     const cmdline = readProc(arena, pid, "cmdline") orelse return false;
-    return !rendersA11y(cmdline);
+    if (rendersA11y(cmdline)) return false;
+    return if (profile) |root| holdsUnder(arena, pid, root) else true;
+}
+
+/// Whether process `pid` has a file open under `root`.
+fn holdsUnder(arena: Allocator, pid: u32, root: []const u8) bool {
+    const fd_dir = std.fmt.allocPrintSentinel(arena, "/proc/{d}/fd", .{pid}, 0) catch return false;
+    const dfd = linux.open(fd_dir, .{ .DIRECTORY = true, .CLOEXEC = true }, 0);
+    if (linux.errno(dfd) != .SUCCESS) return false;
+    defer _ = linux.close(@intCast(dfd));
+    var dents: [8192]u8 align(8) = undefined;
+    var target: [std.fs.max_path_bytes]u8 = undefined;
+    while (true) {
+        const n = linux.getdents64(@intCast(dfd), &dents, dents.len);
+        if (linux.errno(n) != .SUCCESS or n == 0) return false;
+        var off: usize = 0;
+        while (off < n) {
+            const d: *align(1) linux.dirent64 = @ptrCast(&dents[off]);
+            off += d.reclen;
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&d.name)), 0);
+            if (name[0] == '.') continue;
+            const link = std.fmt.allocPrintSentinel(arena, "/proc/{d}/fd/{s}", .{ pid, name }, 0) catch return false;
+            const len = linux.readlink(link, &target, target.len);
+            if (linux.errno(len) != .SUCCESS) continue;
+            if (under(target[0..len], root)) return true;
+        }
+    }
+}
+
+fn under(path: []const u8, root: []const u8) bool {
+    return std.mem.startsWith(u8, path, root) and (path.len == root.len or path[root.len] == '/');
+}
+
+test "a browser counts for the profile it holds files under" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    try tmp.dir.createDirPath(io, "profile");
+    const f = try tmp.dir.createFile(io, "profile/Cookies", .{});
+    defer f.close(io);
+    const self: u32 = @intCast(linux.getpid());
+    const profile = try std.fs.path.join(a, &.{ root, "profile" });
+    try testing.expect(holdsUnder(a, self, profile));
+    try testing.expect(!holdsUnder(a, self, try std.fs.path.join(a, &.{ root, "prof" })));
+    try testing.expect(!holdsUnder(a, self, try std.fs.path.join(a, &.{ root, "other" })));
+    var env: Environ.Map = .init(a);
+    try env.put("HOME", "/run/user/1000/nc-x/home/");
+    try testing.expectEqualStrings("/run/user/1000/nc-x/home", profileRoot(&.{ "chrome", "file:///p" }, &env).?);
+    try testing.expectEqualStrings("/tmp/p", profileRoot(&.{ "chrome", "--user-data-dir=/tmp/p/", "file:///p" }, &env).?);
+    env.clearRetainingCapacity();
+    try testing.expectEqual(@as(?[]const u8, null), profileRoot(&.{"chrome"}, &env));
+}
+
+/// Whether an executable of a Chromium directory may be its browser: not
+/// the crash handler, which every Chrome and Electron process starts
+/// beside it (two of them, measured in a `gnome` session) and whose
+/// command line carries neither `--type=` nor the flag.
+fn browserExe(exe: []const u8) bool {
+    return !std.mem.endsWith(u8, std.fs.path.basename(exe), "crashpad_handler");
+}
+
+test "the crash handler beside a Chromium browser is not a browser" {
+    try testing.expect(!browserExe("/opt/google/chrome/chrome_crashpad_handler"));
+    try testing.expect(!browserExe("/usr/share/cursor/chrome_crashpad_handler"));
+    try testing.expect(browserExe("/opt/google/chrome/chrome"));
+    try testing.expect(browserExe("/usr/share/cursor/cursor"));
 }
 
 /// Whether a command line, NUL-separated or rewritten as one string,
@@ -416,9 +502,9 @@ const Real = struct {
         return @intCast(pid);
     }
 
-    pub fn runningWithoutA11y(self: Real, arena: Allocator, dir: []const u8) bool {
+    pub fn runningWithoutA11y(self: Real, arena: Allocator, dir: []const u8, profile: ?[]const u8) bool {
         _ = self;
-        return browserWithoutA11y(arena, dir);
+        return browserWithoutA11y(arena, dir, profile);
     }
 
     pub fn place(self: Real, arena: Allocator, app_id: []const u8, pid: u32) ?[]const u8 {
@@ -634,6 +720,7 @@ const Recorder = struct {
     argv: []const []const u8 = &.{},
     env: []const []const u8 = &.{},
     chromium_running: bool = false,
+    profile: ?[]const u8 = null,
     placed: ?[]const u8 = null,
 
     pub fn spawn(self: *Recorder, arena: Allocator, program: []const u8, argv: []const []const u8, work_dir: ?[]const u8, extra_env: []const []const u8) !u32 {
@@ -644,8 +731,9 @@ const Recorder = struct {
         return 4242;
     }
 
-    pub fn runningWithoutA11y(self: *Recorder, arena: Allocator, dir: []const u8) bool {
+    pub fn runningWithoutA11y(self: *Recorder, arena: Allocator, dir: []const u8, profile: ?[]const u8) bool {
         _ = .{ arena, dir };
+        self.profile = profile;
         return self.chromium_running;
     }
 
@@ -694,9 +782,12 @@ test "a Chromium program starts with its accessibility on, unless it already run
     const root = buf[0..try cat.tmp.dir.realPath(io, &buf)];
     const entry = try std.fmt.allocPrint(a, "[Desktop Entry]\nType=Application\nName=Google Chrome\nExec={s}/chromium/browser %U\n", .{root});
     try cat.tmp.dir.writeFile(io, .{ .sub_path = "applications/org.neocompute.Chrome.desktop", .data = entry });
+    try cat.env.put("HOME", "/home/u");
     var rec: Recorder = .{};
     const on = handle(a, &cat.env, try encodeRequest(a, .{ .id = "org.neocompute.Chrome.desktop", .chromium_a11y = true }), &rec);
     try testing.expect(on == .launched);
+    // Only a browser of the profile this launch opens counts.
+    try testing.expectEqualStrings("/home/u", rec.profile.?);
     try testing.expectEqualStrings(chromium_flag, rec.argv[1]);
     try testing.expectEqual(@as(usize, 1), rec.env.len);
     try testing.expectEqualStrings(chromium_env, rec.env[0]);

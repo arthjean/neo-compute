@@ -172,6 +172,9 @@ const Verdicts = struct {
     verified: u32 = 0,
     contradicted: u32 = 0,
     delivered: u32 = 0,
+    /// Of `delivered`, those that end with the frozen-tree line of a
+    /// covered or minimized window (US-114, as US-066 under Windows).
+    with_line: u32 = 0,
     other: u32 = 0,
 
     fn add(v: *Verdicts, text: []const u8) void {
@@ -182,6 +185,7 @@ const Verdicts = struct {
             v.contradicted += 1;
         } else if (std.mem.indexOf(u8, head, "délivré") != null) {
             v.delivered += 1;
+            if (std.mem.endsWith(u8, text, core.a11y.frozen_covered) or std.mem.endsWith(u8, text, core.a11y.frozen_minimized)) v.with_line += 1;
         } else v.other += 1;
     }
 };
@@ -334,12 +338,12 @@ const Probe = struct {
         }
         std.mem.sort(u64, lat[0..n_lat], {}, std.sort.asc(u64));
         const p50: u64 = if (n_lat > 0) lat[n_lat / 2] else 0;
-        p.line("a31 {s} page={s} sit={s} : compteur {d} -> {d} ({s}){s}, vérité lue < 1 s {d}/{d}, < 3 s {d}/{d} (p50 {d} ms), état déjà en retard avant l'action {d}/{d}, verdicts vérifié {d} contredit {d} délivré {d} autre {d}", .{
-            p.family,                               p.page.name,    sit.text(), t0,                t1,
+        p.line("a31 {s} page={s} sit={s} : compteur {d} -> {d} ({s}){s}, vérité lue < 1 s {d}/{d}, < 3 s {d}/{d} (p50 {d} ms), état déjà en retard avant l'action {d}/{d}, verdicts vérifié {d} contredit {d} délivré {d} (ligne de l'arbre figé {d}) autre {d}", .{
+            p.family,                               p.page.name,        sit.text(),     t0,                t1,
             if (t1 > t0) "suit" else "figé",
-            if (r1.occluded) " {occluded}" else "", fast,           p.reps,     shown,             p.reps,
-            p50,                                    behind,         p.reps,     verdicts.verified, verdicts.contradicted,
-            verdicts.delivered,                     verdicts.other,
+            if (r1.occluded) " {occluded}" else "", fast,               p.reps,         shown,             p.reps,
+            p50,                                    behind,             p.reps,         verdicts.verified, verdicts.contradicted,
+            verdicts.delivered,                     verdicts.with_line, verdicts.other,
         });
     }
 

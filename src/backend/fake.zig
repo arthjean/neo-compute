@@ -759,11 +759,11 @@ pub const Fake = struct {
         return self.listWindows(arena, include_hidden);
     }
 
-    /// The windows of `windows` that show, top first (US-059).
     pub fn minimizedChromiumLags(self: *const Fake) bool {
         return self.minimized_lags;
     }
 
+    /// The windows of `windows` that show, top first (US-059).
     pub fn windowLayers(self: *Fake, arena: std.mem.Allocator) []const display.Layer {
         self.layer_reads += 1;
         var out: std.ArrayList(display.Layer) = .empty;
