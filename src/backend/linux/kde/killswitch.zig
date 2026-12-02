@@ -53,6 +53,7 @@ const Label = @import("label.zig").Label;
 const foreground = @import("../gnome/foreground.zig");
 const desktop = @import("desktop.zig");
 const evdev = @import("../common/evdev.zig");
+const system_dialogs = @import("../common/system_dialogs.zig");
 const indicator = core.indicator;
 const Allocator = std.mem.Allocator;
 
@@ -490,7 +491,7 @@ pub const KillSwitch = struct {
     /// The active window's application id and caption: the polkit agent's
     /// refuses input (US-107, P9).
     fn setActive(ks: *KillSwitch, app: []const u8, title: []const u8) void {
-        const is_dialog = std.mem.eql(u8, app, polkit_app);
+        const is_dialog = system_dialogs.isAgent(app);
         if (is_dialog) {
             ks.dialog_lock.lockUncancelable(ks.io);
             const name = if (title.len > 0) title else app;

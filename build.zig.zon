@@ -34,6 +34,13 @@
             .hash = "N-V-__8AAOeuAQCuMAtMuIICxcGnh9ebctbJF-XoPHf3YPri",
             .lazy = true,
         },
+        // EP-028 (US-110): zwp_virtual_keyboard_v1, which wlroots ships
+        // in its own tree, not in wlr-protocols.
+        .wlroots = .{
+            .url = "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.20.2/wlroots-0.20.2.tar.gz?path=protocol/virtual-keyboard-unstable-v1.xml",
+            .hash = "N-V-__8AABYTAAACV8EspJN_MBKa6tAmlxnJ0lOT4zSG81el",
+            .lazy = true,
+        },
         .plasma_wayland_protocols = .{
             .url = "https://invent.kde.org/libraries/plasma-wayland-protocols/-/archive/v1.23.0/plasma-wayland-protocols-v1.23.0.tar.gz?path=src/protocols",
             .hash = "N-V-__8AADFWAwCpEL_PGVjg-bwmp20NejyolHMZ9-YhcGQE",

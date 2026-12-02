@@ -188,7 +188,8 @@ pub fn main(init: std.process.Init) !u8 {
     var policy_path: ?[]const u8 = null;
     var rearm: ?keys.Combo = null;
     var indicator = true;
-    var physical_evdev = false;
+    // 0 off, 1 evdev, 2 simulated (P12, test benches only).
+    var physical: u2 = 0;
     var i: usize = 1;
     if (i < args.len and std.mem.eql(u8, args[i], "serve")) i += 1;
     while (i < args.len) : (i += 1) {
@@ -238,11 +239,20 @@ pub fn main(init: std.process.Init) !u8 {
             // P2, P3: the kill switch reads the user's mice and touchpads,
             // never a keyboard. Only a backend that reads them accepts it.
             const v = if (i + 1 < args.len) args[i + 1] else "";
-            if (!std.mem.eql(u8, v, "evdev") or !@hasDecl(Backend, "setPhysicalInput")) {
+            const sim = std.mem.eql(u8, v, "simulated");
+            if ((!std.mem.eql(u8, v, "evdev") and !sim) or !@hasDecl(Backend, "setPhysicalInput")) {
                 std.debug.print("neo-compute: --physical-input takes evdev, under Linux only\n", .{});
                 return 2;
             }
-            physical_evdev = true;
+            // P12: a simulated hand only in a `-Dtest-hooks` build inside a
+            // bench of tools/linux-session.
+            if (sim) if (@hasDecl(Backend, "simulatedAllowed")) {
+                if (!Backend.simulatedAllowed(init.environ_map)) {
+                    std.debug.print("neo-compute: {s}\n", .{Backend.simulated_refused});
+                    return 2;
+                }
+            };
+            physical = if (sim) 2 else 1;
             i += 1;
         } else if (std.mem.eql(u8, a, "--version")) {
             std.debug.print("{s} {s}\n", .{ mcp.server_name, mcp.server_version });
@@ -252,10 +262,10 @@ pub fn main(init: std.process.Init) !u8 {
             return 2;
         }
     }
-    return serve(init, .{ .trace = trace, .screenshot_size = screenshot_size, .mode = mode }, policy_path, rearm, indicator, physical_evdev);
+    return serve(init, .{ .trace = trace, .screenshot_size = screenshot_size, .mode = mode }, policy_path, rearm, indicator, physical);
 }
 
-fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, rearm_arg: ?keys.Combo, indicator: bool, physical_evdev: bool) !u8 {
+fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, rearm_arg: ?keys.Combo, indicator: bool, physical: u2) !u8 {
     const arena = init.arena.allocator();
     const env = init.environ_map;
     var options = base;
@@ -307,7 +317,13 @@ fn serve(init: std.process.Init, base: mcp.Options, policy_path: ?[]const u8, re
     if (build_options.fake_backend) backend.trace = true;
     defer if (@hasDecl(Backend, "deinit")) backend.deinit();
     // Before the table and the kill switch: both depend on it.
-    if (@hasDecl(Backend, "setPhysicalInput") and physical_evdev) backend.setPhysicalInput(.evdev);
+    if (@hasDecl(Backend, "setPhysicalInput") and physical != 0) backend.setPhysicalInput(if (physical == 2) .simulated else .evdev);
+    // US-112: a desktop that gives no stacking order refuses the
+    // background mode at start.
+    if (@hasDecl(Backend, "backgroundRefusal") and options.mode == .background) if (backend.backgroundRefusal()) |why| {
+        std.debug.print("neo-compute: {s}\n", .{why});
+        return 2;
+    };
     // The re-arm shortcut: --rearm-key, else the backend's default (GNOME
     // binds Ctrl+Alt+Shift+R to its screen recorder, decision 0014), else
     // Ctrl+Alt+Shift+R.

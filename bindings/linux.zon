@@ -30,6 +30,50 @@
             .file = "unstable/wlr-layer-shell-unstable-v1.xml",
             .interfaces = .{ "zwlr_layer_shell_v1", "zwlr_layer_surface_v1" },
         },
+        // EP-028: wlroots. Input through its virtual devices (US-110),
+        // windows through foreign-toplevel (US-111), capture through
+        // ext-image-copy-capture or screencopy (US-122), the clipboard's
+        // fallback (US-112).
+        .{
+            .source = "wlr_protocols",
+            .file = "unstable/wlr-virtual-pointer-unstable-v1.xml",
+            .interfaces = .{ "zwlr_virtual_pointer_manager_v1", "zwlr_virtual_pointer_v1" },
+        },
+        .{
+            .source = "wlroots",
+            .file = "protocol/virtual-keyboard-unstable-v1.xml",
+            .interfaces = .{ "zwp_virtual_keyboard_manager_v1", "zwp_virtual_keyboard_v1" },
+        },
+        .{
+            .source = "wayland_protocols",
+            .file = "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
+            .interfaces = .{ "ext_foreign_toplevel_list_v1", "ext_foreign_toplevel_handle_v1" },
+        },
+        .{
+            .source = "wlr_protocols",
+            .file = "unstable/wlr-foreign-toplevel-management-unstable-v1.xml",
+            .interfaces = .{ "zwlr_foreign_toplevel_manager_v1", "zwlr_foreign_toplevel_handle_v1" },
+        },
+        .{
+            .source = "wayland_protocols",
+            .file = "staging/ext-image-capture-source/ext-image-capture-source-v1.xml",
+            .interfaces = .{ "ext_image_capture_source_v1", "ext_output_image_capture_source_manager_v1", "ext_foreign_toplevel_image_capture_source_manager_v1" },
+        },
+        .{
+            .source = "wayland_protocols",
+            .file = "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml",
+            .interfaces = .{ "ext_image_copy_capture_manager_v1", "ext_image_copy_capture_session_v1", "ext_image_copy_capture_frame_v1" },
+        },
+        .{
+            .source = "wlr_protocols",
+            .file = "unstable/wlr-screencopy-unstable-v1.xml",
+            .interfaces = .{ "zwlr_screencopy_manager_v1", "zwlr_screencopy_frame_v1" },
+        },
+        .{
+            .source = "wlr_protocols",
+            .file = "unstable/wlr-data-control-unstable-v1.xml",
+            .interfaces = .{ "zwlr_data_control_manager_v1", "zwlr_data_control_device_v1", "zwlr_data_control_source_v1", "zwlr_data_control_offer_v1" },
+        },
     },
     .ei = .{
         .{
@@ -126,6 +170,20 @@
             .file = "org.neocompute.Shell1.Test.xml",
             .interface = "org.neocompute.Shell1.Test",
             .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts", "CaptureScreen", "CaptureWindow", "GetDataReaches", "WatchDamage", "DamageCount", "SharingIndicator", "StopSharing", "SimulateRearmHeld", "RearmRepeats", "SimulateGesture", "Witness", "WitnessMark", "TraceTokens", "TokenTrace", "Notification", "SimulatePhysicalDevice" },
+        },
+        // EP-028 (US-112, A47): the lock hint of the server's logind
+        // session under wlroots; SetLockedHint is the selftest's.
+        .{
+            .source = "introspected",
+            .file = "org.freedesktop.login1.xml",
+            .interface = "org.freedesktop.login1.Manager",
+            .members = .{"GetSessionByPID"},
+        },
+        .{
+            .source = "introspected",
+            .file = "org.freedesktop.login1.xml",
+            .interface = "org.freedesktop.login1.Session",
+            .members = .{ "LockedHint", "SetLockedHint" },
         },
         // AT-SPI (EP-023): the accessibility bus, its registry and the
         // interfaces of the elements the backend reads and acts on.

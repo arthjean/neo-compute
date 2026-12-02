@@ -184,6 +184,8 @@ pub const Physical = enum {
     off,
     /// `--physical-input evdev` with at least one pointer read.
     evdev,
+    /// `--physical-input simulated` in a test bench (P12).
+    simulated,
     /// `--physical-input evdev`, and no pointer this process may read.
     unreadable,
 };
@@ -211,7 +213,7 @@ pub fn compose(d: Detected, keyboard_layouts: bool, helper: Helper) capabilities
     switch (d.family) {
         .gnome => composeGnome(&t, d, helper),
         .kde => composeKde(&t, d, helper),
-        .wlroots => composeWlroots(&t, d),
+        .wlroots => composeWlroots(&t, d, helper),
         .inconnue => {
             const why = "compositeur non reconnu (ni GNOME, ni KDE, ni wlroots)";
             const next = "Ouvre une session GNOME, KDE ou sway.";
@@ -286,7 +288,7 @@ fn composeKde(t: *capabilities.Table, d: Detected, helper: Helper) void {
         t.yes(.pointer_position, "script KWin, workspace.cursorPos (A28)", .{});
         t.yes(.helper, "script KWin chargé par /Scripting", .{});
         switch (helper.physical) {
-            .evdev => {
+            .evdev, .simulated => {
                 t.yes(.pointer, "KWin EIS, kill switch evdev", .{});
                 t.yes(.keyboard, "KWin EIS, kill switch evdev", .{});
                 t.yes(.text, "interface de texte EI de KWin (A34)", .{});
@@ -314,21 +316,51 @@ fn composeKde(t: *capabilities.Table, d: Detected, helper: Helper) void {
     for ([_]capabilities.Cap{ .pointer, .keyboard, .text }) |c| t.noWith(c, "sans le script KWin, aucun kill switch (P2)", no_kill_switch_kde);
 }
 
-fn composeWlroots(t: *capabilities.Table, d: Detected) void {
-    const evdev = "Entrée réelle indisponible sous {s} : aucun kill switch sans --physical-input evdev (lecture des seules souris dans /dev/input). Relance neo-compute avec cette option si tu l'acceptes.";
+/// P3, US-110: real input under wlroots needs evdev.
+pub const no_evdev_wlroots = "Entrée réelle indisponible sous {s} : aucun kill switch sans --physical-input evdev (lecture des seules souris dans /dev/input). Relance neo-compute avec cette option si tu l'acceptes.";
+/// US-112: no wlroots protocol gives the pointer's position.
+pub const no_pointer_wlroots = "Position du pointeur inconnue sous {s} : aucun protocole ne la donne.";
+/// US-112, P3: the background mode needs the stacking order.
+pub const no_background_wlroots = "Mode arrière-plan indisponible sous {s} : aucun protocole ne donne l'empilement des fenêtres. Relance en mode a11y.";
+
+fn composeWlroots(t: *capabilities.Table, d: Detected, helper: Helper) void {
     var buf: [capabilities.max_text]u8 = undefined;
-    const refusal = std.fmt.bufPrint(&buf, evdev, .{d.compositor}) catch evdev;
-    if (d.virtual_pointer) t.noWith(.pointer, "pointeur virtuel, sans --physical-input evdev (P3)", refusal) else t.no(.pointer, "zwlr_virtual_pointer_manager_v1 absent", "Utilise un compositeur qui l'annonce.");
-    if (d.virtual_keyboard) t.noWith(.keyboard, "clavier virtuel, sans --physical-input evdev (P3)", refusal) else t.no(.keyboard, "zwp_virtual_keyboard_manager_v1 absent", "Utilise un compositeur qui l'annonce.");
-    if (d.virtual_keyboard) t.yes(.text, "keymap du clavier virtuel", .{}) else t.no(.text, "zwp_virtual_keyboard_manager_v1 absent", "Utilise un compositeur qui l'annonce.");
+    const refusal = std.fmt.bufPrint(&buf, no_evdev_wlroots, .{d.compositor}) catch no_evdev_wlroots;
+    const gate: ?struct { []const u8, []const u8 } = switch (helper.physical) {
+        .evdev, .simulated => null,
+        .off => .{ "sans --physical-input evdev, aucun kill switch (P3)", refusal },
+        .unreadable => .{ "--physical-input evdev sans souris lisible", unreadable_pointers },
+    };
+    if (!d.virtual_pointer) t.no(.pointer, "zwlr_virtual_pointer_manager_v1 absent", "Utilise un compositeur qui l'annonce.") else if (gate) |g| t.noWith(.pointer, g[0], g[1]) else t.yes(.pointer, "zwlr_virtual_pointer_v1, mouvement absolu ; gardien de relâche", .{});
+    for ([_]capabilities.Cap{ .keyboard, .text }) |c| {
+        if (!d.virtual_keyboard) t.no(c, "zwp_virtual_keyboard_manager_v1 absent", "Utilise un compositeur qui l'annonce.") else if (gate) |g| t.noWith(c, g[0], g[1]) else if (c == .keyboard) t.yes(c, "zwp_virtual_keyboard_v1, keymap libxkbcommon ; gardien de relâche", .{}) else t.yes(c, "touches ajoutées à la keymap du clavier virtuel", .{});
+    }
     if (d.image_copy or d.screencopy) t.yes(.screen_capture, "{s}", .{if (d.image_copy) "ext-image-copy-capture" else "wlr-screencopy"}) else t.no(.screen_capture, "aucun protocole de capture annoncé", "Utilise un compositeur qui annonce ext-image-copy-capture.");
-    if (d.toplevel_capture) t.yes(.window_capture, "ext-foreign-toplevel-image-capture-source", .{}) else t.no(.window_capture, "ext_foreign_toplevel_image_capture_source_manager_v1 absent", "Capture l'écran entier.");
-    if (d.foreign_toplevel_list or d.wlr_toplevel) t.yes(.window_list, "foreign-toplevel, sans empilement (D1)", .{}) else t.no(.window_list, "aucun protocole foreign-toplevel annoncé", "Utilise ui_tree.");
-    if (d.wlr_toplevel) t.yes(.window_manage, "wlr-foreign-toplevel", .{}) else t.no(.window_manage, "zwlr_foreign_toplevel_manager_v1 absent", "Utilise un compositeur qui l'annonce.");
+    if (d.image_copy and d.toplevel_capture) t.yes(.window_capture, "ext-image-copy-capture, source ext-foreign-toplevel", .{}) else t.no(.window_capture, "ext_foreign_toplevel_image_capture_source_manager_v1 absent", "Capture l'écran entier.");
+    if (d.foreign_toplevel_list or d.wlr_toplevel) t.yes(.window_list, "{s}, sans empilement (D1)", .{if (std.mem.eql(u8, d.compositor, "sway")) "ext-foreign-toplevel-list et IPC de sway" else "foreign-toplevel"}) else t.no(.window_list, "aucun protocole foreign-toplevel annoncé", "Utilise ui_tree.");
+    if (std.mem.eql(u8, d.compositor, "sway")) t.yes(.window_manage, "IPC de sway", .{}) else if (d.wlr_toplevel) t.yes(.window_manage, "wlr-foreign-toplevel : activation, minimisation, fermeture", .{}) else t.no(.window_manage, "zwlr_foreign_toplevel_manager_v1 absent", "Utilise un compositeur qui l'annonce.");
     if (d.data_control) t.yes(.clipboard, "data-control", .{}) else t.no(.clipboard, "aucun protocole data-control annoncé", "Utilise un compositeur qui l'annonce.");
-    t.no(.pointer_position, "aucun protocole wlroots ne donne la position du pointeur", "Lis la position dans une capture.");
-    t.noWith(.physical_input, "evdev seulement avec --physical-input evdev (P3)", refusal);
+    var pbuf: [capabilities.max_text]u8 = undefined;
+    t.noWith(.pointer_position, "aucun protocole wlroots ne donne la position du pointeur", std.fmt.bufPrint(&pbuf, no_pointer_wlroots, .{d.compositor}) catch no_pointer_wlroots);
+    switch (helper.physical) {
+        .evdev => t.yes(.physical_input, "evdev : souris et pavés tactiles de /dev/input, jamais un clavier ; reprise par un clic physique sur le libellé (P3)", .{}),
+        .simulated => t.yes(.physical_input, "simulée par le banc de test (P12)", .{}),
+        .off => t.noWith(.physical_input, "evdev seulement avec --physical-input evdev (P3)", refusal),
+        .unreadable => t.noWith(.physical_input, "--physical-input evdev sans souris lisible", unreadable_pointers),
+    }
     t.no(.helper, "aucune extension sous wlroots", "Rien à installer.");
+}
+
+test "under sway real input needs --physical-input evdev; the cursor position names its absence" {
+    const d: Detected = .{ .family = .wlroots, .wayland = true, .compositor = "sway", .version = "1.12", .supported = true, .virtual_pointer = true, .virtual_keyboard = true, .image_copy = true, .toplevel_capture = true, .foreign_toplevel_list = true, .wlr_toplevel = true, .data_control = true };
+    var t = compose(d, true, .{});
+    for ([_]capabilities.Cap{ .pointer, .keyboard, .text }) |c| try testing.expectEqualStrings("Entrée réelle indisponible sous sway : aucun kill switch sans --physical-input evdev (lecture des seules souris dans /dev/input). Relance neo-compute avec cette option si tu l'acceptes.", t.refusalOf(c).?);
+    try testing.expectEqualStrings("Position du pointeur inconnue sous sway : aucun protocole ne la donne.", t.refusal("cursor_position").?);
+    for ([_]capabilities.Cap{ .window_list, .window_manage, .screen_capture, .window_capture, .clipboard }) |c| try testing.expect(t.has(c));
+    t = compose(d, true, .{ .physical = .evdev });
+    try testing.expect(t.has(.pointer) and t.has(.keyboard) and t.has(.text) and t.has(.physical_input));
+    t = compose(d, true, .{ .physical = .unreadable });
+    try testing.expectEqualStrings(unreadable_pointers, t.refusalOf(.pointer).?);
 }
 
 const testing = std.testing;

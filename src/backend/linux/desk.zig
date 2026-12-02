@@ -1,6 +1,7 @@
 //! The desktop of the session's family, as the Linux backend reads it:
 //! GNOME through the neo-compute extension (US-084), KDE through the
-//! persistent KWin script (US-106). Both give windows as `shell.Window`,
+//! persistent KWin script (US-106), wlroots through foreign-toplevel and
+//! sway's IPC (US-111). All give windows as `shell.Window`,
 //! their frames in logical pixels, and the displays as a layout that
 //! converts them to the core's physical pixels.
 
@@ -11,6 +12,7 @@ const shell = @import("gnome/shell.zig");
 const displays_mod = @import("gnome/displays.zig");
 const gnome = @import("gnome/desktop.zig");
 const kde = @import("kde/desktop.zig");
+const wlroots = @import("wlroots/desktop.zig");
 const handles = @import("handles.zig");
 const Allocator = std.mem.Allocator;
 const Rect = display.Rect;
@@ -20,6 +22,7 @@ pub const Set = union(enum) { ok: shell.Box, closed, failed };
 pub const Desk = union(enum) {
     gnome: *gnome.Desktop,
     kde: *kde.Desktop,
+    wlroots: *wlroots.Desktop,
 
     pub fn windows(d: Desk, a: Allocator) ?[]const shell.Window {
         return switch (d) {
@@ -112,6 +115,7 @@ pub const Desk = union(enum) {
         return switch (d) {
             .gnome => gnome.idText(buf, id),
             .kde => std.fmt.bufPrint(buf, "kwin:{d}", .{id}) catch unreachable,
+            .wlroots => std.fmt.bufPrint(buf, "wlr:{d}", .{id}) catch unreachable,
         };
     }
 };
@@ -119,6 +123,7 @@ pub const Desk = union(enum) {
 /// The window id behind an id text of either family.
 pub fn idOf(text: []const u8) ?u64 {
     if (gnome.idOf(text)) |id| return id;
+    if (std.mem.startsWith(u8, text, "wlr:")) return std.fmt.parseInt(u64, text["wlr:".len..], 10) catch null;
     if (!std.mem.startsWith(u8, text, "kwin:")) return null;
     return std.fmt.parseInt(u64, text["kwin:".len..], 10) catch null;
 }
@@ -146,6 +151,7 @@ pub fn sweep(table: *handles.Table, a: Allocator, listed_ids: []const shell.Wind
 test "id texts of both families go both ways" {
     var buf: [32]u8 = undefined;
     try std.testing.expectEqual(@as(?u64, 7), idOf("kwin:7"));
+    try std.testing.expectEqual(@as(?u64, 12345678901234), idOf("wlr:12345678901234"));
     try std.testing.expectEqual(@as(?u64, 9), idOf(gnome.idText(&buf, 9)));
     try std.testing.expectEqual(@as(?u64, null), idOf("other:1"));
 }

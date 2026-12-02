@@ -44,6 +44,11 @@ const kde_screenshot = @import("linux/kde/screenshot.zig");
 const kde_clipboard = @import("linux/kde/clipboard.zig");
 const kde_label = @import("linux/kde/label.zig");
 const evdev = @import("linux/common/evdev.zig");
+const wlr = @import("linux/wlroots/desktop.zig");
+const wlr_input = @import("linux/wlroots/input.zig");
+const wlr_killswitch = @import("linux/wlroots/killswitch.zig");
+const wlr_capture = @import("linux/wlroots/capture.zig");
+const wlr_guardian = @import("linux/wlroots/guardian.zig");
 
 pub const Linux = struct {
     /// Instructions and added tool descriptions of the Linux server (D7).
@@ -89,6 +94,13 @@ pub const Linux = struct {
     /// The KDE desktop: its persistent KWin script (US-106). On the heap:
     /// the script's channel thread holds its address.
     kde: ?*kde.Desktop = null,
+    /// The wlroots desktop: foreign-toplevel, sway's IPC, the outputs
+    /// (US-111), and the capture on its connection (US-122).
+    wlr: ?*wlr.Desktop = null,
+    wlr_cap: wlr_capture.Capture = .{},
+    /// Real input under wlroots (US-110) and its kill switch (US-121).
+    wl_input: ?*wlr_input.Input = null,
+    wlr_kill: ?*wlr_killswitch.KillSwitch = null,
     /// Holds what detection read (versions, names).
     detect_arena: std.heap.ArenaAllocator,
     /// Scratch of the methods the core calls without an arena, reset at
@@ -103,6 +115,9 @@ pub const Linux = struct {
     /// The last password scan (US-089).
     secrets: []const display.Rect = &.{},
     scan: display.SecretScan = .failed,
+    /// The last scan of the focused window found a password field: under
+    /// labwc its place on the screen is unknown (US-122).
+    scan_focused_secret: bool = false,
     /// Scratch of the password scan, kept until the next scan.
     scan_arena: std.heap.ArenaAllocator,
     /// Real mouse and keyboard (EP-024), opened at the first input action.
@@ -190,6 +205,12 @@ pub const Linux = struct {
         defer if (bus) |*b| b.deinit();
         self.detected = detect.detect(a, self.gpa, map, if (bus) |*b| b else null);
         if (self.detected.family == .gnome and !self.detected.x11_only) self.gnome = gnome.Desktop.open(self.gpa, self.io, map);
+        if (self.detected.family == .wlroots and !self.detected.x11_only) {
+            if (self.gpa.create(wlr.Desktop)) |w| {
+                w.open(self.gpa, self.io, map);
+                self.wlr = w;
+            } else |_| {}
+        }
         if (self.detected.family == .kde and !self.detected.x11_only) {
             if (self.gpa.create(kde.Desktop)) |k| {
                 k.open(self.gpa, self.io, map);
@@ -205,12 +226,22 @@ pub const Linux = struct {
         const physical: detect.Physical = switch (self.physical_input) {
             .off => .off,
             .evdev => if (self.pointers != null and self.pointers.?.len > 0) .evdev else .unreadable,
+            .simulated => if (self.pointers != null and self.pointers.?.len > 0) .simulated else .unreadable,
         };
         self.caps = detect.compose(self.detected, self.xkb != null, .{ .status = status, .pipewire = self.pipewire != null, .script = script, .physical = physical });
     }
 
     /// Where the user's gestures are read from (`--physical-input`).
-    pub const PhysicalInput = enum { off, evdev };
+    pub const PhysicalInput = enum { off, evdev, simulated };
+
+    /// P12: the refusal of `--physical-input simulated` outside a test
+    /// bench, or in a build without the test hooks.
+    pub const simulated_refused = "--physical-input simulated est réservé aux bancs de test.";
+
+    /// Whether `--physical-input simulated` may start here (P12).
+    pub fn simulatedAllowed(env: *const std.process.Environ.Map) bool {
+        return @import("build_options").test_hooks and evdev.inBench(env);
+    }
 
     /// `--physical-input evdev` (P2, P3, US-130): opens the mice and
     /// touchpads udev marks and this process may read, never a keyboard,
@@ -218,7 +249,7 @@ pub const Linux = struct {
     /// says so on stderr and real input answers the udev rule's refusal.
     pub fn setPhysicalInput(self: *Linux, mode: PhysicalInput) void {
         self.physical_input = mode;
-        if (mode == .off) if (self.pointers) |sc| {
+        if (mode != .evdev) if (self.pointers) |sc| {
             sc.close();
             self.gpa.destroy(sc);
             self.pointers = null;
@@ -232,11 +263,23 @@ pub const Linux = struct {
                 std.debug.print("neo-compute: --physical-input evdev: no readable mouse or touchpad ({d} refused by permissions, {d} with keyboard keys left unread): real input is refused\n", .{ sc.unreadable, sc.keyboards });
             } else for (sc.slice()) |d| std.debug.print("neo-compute: physical input from {s} ({s})\n", .{ d.path(), d.name() });
         }
+        // P12: a FIFO the bench writes evdev records into, in a
+        // `-Dtest-hooks` build only.
+        if (mode == .simulated and self.pointers == null and @import("build_options").test_hooks) {
+            const sc = self.gpa.create(evdev.Scan) catch return self.compose();
+            sc.* = .{};
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            if (self.session) |env| if (evdev.simulatedPath(&buf, env, std.os.linux.getpid())) |path| {
+                if (!evdev.simulated(sc, path)) std.debug.print("neo-compute: --physical-input simulated: cannot create {s}\n", .{path});
+            };
+            self.pointers = sc;
+        }
         self.compose();
     }
 
     /// The logical size of the desktop an absolute pointer maps onto.
     fn pointerExtent(self: *Linux) [2]f32 {
+        if (self.wlr) |w| if (w.extent()) |e| return e;
         if (self.kde) |k| if (k.currentLayout()) |l| if (l.len > 0) {
             var w: i32 = 0;
             var h: i32 = 0;
@@ -264,6 +307,13 @@ pub const Linux = struct {
         "xdg-desktop-portal-kde", "xdg-desktop-portal-wlr",              "kwin_wayland",                      "plasmashell",
         "sway",                   "labwc",                               "neo-compute",
     };
+
+    /// US-112, P3: the background mode needs the stacking order no wlroots
+    /// protocol gives; the server refuses to start in it.
+    pub fn backgroundRefusal(self: *Linux) ?[]const u8 {
+        const w = self.wlr orelse return null;
+        return std.fmt.bufPrint(&self.text_buf, detect.no_background_wlroots, .{w.compositor.name()}) catch detect.no_background_wlroots;
+    }
 
     /// `neo-compute selftest` in a test session (EP-021).
     pub const selftest = @import("linux/selftest.zig").run;
@@ -303,7 +353,11 @@ pub const Linux = struct {
 
     /// US-107: the release guardian of KWin's EI input, which `main` forks
     /// at start under KDE, before any thread and before any filter (P9).
-    pub const startGuardian = @import("linux/kde/eis_guard.zig").start;
+    /// under wlroots the release guardian of its virtual input (US-121).
+    pub fn startGuardian(env: *const std.process.Environ.Map) void {
+        @import("linux/kde/eis_guard.zig").start(env);
+        wlr_guardian.start(env);
+    }
 
     /// The policy file and the audit folder (US-070): XDG base
     /// directories, the audit folder created with mode 0700.
@@ -328,6 +382,11 @@ pub const Linux = struct {
             self.gpa.destroy(in);
         }
         self.input = null;
+        if (self.wl_input) |in| {
+            in.deinit();
+            self.gpa.destroy(in);
+        }
+        self.wl_input = null;
         if (self.cast) |sc| {
             sc.deinit();
             self.gpa.destroy(sc);
@@ -355,6 +414,12 @@ pub const Linux = struct {
             self.gpa.destroy(k);
         }
         self.kde = null;
+        if (self.wlr) |w| {
+            self.wlr_cap.deinit(w);
+            w.deinit();
+            self.gpa.destroy(w);
+        }
+        self.wlr = null;
         if (self.access) |a| a.close();
         self.scan_arena.deinit();
         self.windows.deinit();
@@ -374,6 +439,7 @@ pub const Linux = struct {
     fn desk(self: *Linux) ?Desk {
         if (self.gnome) |*g| return .{ .gnome = g };
         if (self.kde) |k| return .{ .kde = k };
+        if (self.wlr) |w| if (w.connected()) return .{ .wlroots = w };
         return null;
     }
 
@@ -395,7 +461,7 @@ pub const Linux = struct {
                 // The extension may have come (a test session's Shell
                 // restart) or gone since the table was composed.
                 .gnome => |g| if (g.peer() != null) self.compose(),
-                .kde => {},
+                .kde, .wlroots => {},
             }
             if (!self.caps.has(c)) {
                 self.refuse(c);
@@ -414,6 +480,9 @@ pub const Linux = struct {
                 // The script went (KWin restarted) or KWin is stuck.
                 if (k.status != .ready) self.compose();
                 if (self.refused == null) self.refused = self.caps.refusalOf(c) orelse kde_silent;
+            },
+            .wlroots => |w| if (w.takeFailure()) {
+                if (self.refused == null) self.refused = w.why;
             },
         }
     }
@@ -515,6 +584,7 @@ pub const Linux = struct {
     pub fn startKillSwitch(self: *Linux, control: *core.control.Control, rearm: keys.Combo) void {
         self.control = control;
         if (self.kde) |k| return self.startKdeKill(control, rearm, k);
+        if (self.wlr != null) return self.startWlrKill(control);
         if (self.gnome == null or self.kill != null) return;
         const in = self.inputOf() orelse return;
         const ks = self.gpa.create(killswitch.KillSwitch) catch return;
@@ -571,7 +641,51 @@ pub const Linux = struct {
         self.fg.listening = &ks.armed;
     }
 
+    /// Under wlroots (US-121, US-112): the lock, the system dialogs and
+    /// the label always; armed for real input only with a physical source
+    /// to read (P3).
+    fn startWlrKill(self: *Linux, control: *core.control.Control) void {
+        if (self.wlr_kill != null) return;
+        const in = self.wlrInputOf() orelse return;
+        const ks = self.gpa.create(wlr_killswitch.KillSwitch) catch return;
+        ks.init(self.gpa, self.io, self.session.?, control, in);
+        in.epoch = &control.epoch;
+        if (self.pointers) |sc| if (sc.len > 0) {
+            ks.pointers = sc;
+        };
+        if (self.label) if (self.gpa.create(kde_label.Label)) |l| {
+            l.* = .init(self.gpa, self.session.?);
+            ks.label = l;
+        } else |_| {};
+        ks.start() catch |e| {
+            if (ks.label) |l| {
+                l.deinit();
+                self.gpa.destroy(l);
+            }
+            std.debug.print("neo-compute: kill switch unavailable ({t}): real input is refused\n", .{e});
+            self.gpa.destroy(ks);
+            return;
+        };
+        in.cancel = &control.cancel;
+        in.locked = &ks.locked;
+        in.armed = &ks.armed;
+        self.wlr_kill = ks;
+    }
+
     pub fn stopKillSwitch(self: *Linux) void {
+        if (self.wlr_kill) |ks| {
+            if (self.wl_input) |in| {
+                in.locked = null;
+                in.armed = null;
+            }
+            ks.deinit();
+            if (ks.label) |l| {
+                l.deinit();
+                self.gpa.destroy(l);
+            }
+            self.gpa.destroy(ks);
+            self.wlr_kill = null;
+        }
         if (self.kde_kill) |ks| {
             if (self.input) |in| {
                 in.locked = null;
@@ -602,6 +716,7 @@ pub const Linux = struct {
     /// input answers why (P1).
     pub fn pausedMessage(self: *Linux) ?[]const u8 {
         if (self.share_stopped) return screencast.stopped_text;
+        if (self.wlr_kill) |ks| return if (ks.locked.load(.acquire)) self.lockedText() else null;
         if (self.kde_kill) |ks| {
             if (ks.locked.load(.acquire)) return locked_text_kde;
             return if (ks.lost.load(.acquire)) detect.no_kill_switch_kde else null;
@@ -627,6 +742,7 @@ pub const Linux = struct {
     /// ActiveChanged; without it, the Shell is asked.
     fn screenLocked(self: *Linux) bool {
         if (self.kill) |ks| return ks.locked.load(.acquire);
+        if (self.wlr_kill) |ks| return ks.locked.load(.acquire);
         if (self.kde_kill) |ks| return ks.locked.load(.acquire);
         const g = if (self.gnome) |*g| g else return false;
         return g.screenLocked() orelse false;
@@ -641,6 +757,11 @@ pub const Linux = struct {
             return null;
         };
         if (self.kde != null) return self.kdeInput();
+        if (self.wlr != null) {
+            _ = self.wlrInput() orelse return null;
+            // The facade's GNOME paths never run under wlroots.
+            return null;
+        }
         const ks = self.kill orelse {
             self.refused = detect.no_kill_switch;
             return null;
@@ -679,6 +800,73 @@ pub const Linux = struct {
             return null;
         }
         return self.inputOf();
+    }
+
+    /// FR-59 under wlroots, worded as the other families' (A47).
+    fn lockedText(self: *const Linux) []const u8 {
+        const w = self.wlr orelse return locked_text_wlroots[2];
+        return locked_text_wlroots[@backingInt(w.compositor)];
+    }
+
+    pub const locked_text_wlroots = [_][]const u8{
+        "Injection refusée par sway (écran verrouillé ou session inactive) : réessaie quand le bureau est accessible.",
+        "Injection refusée par labwc (écran verrouillé ou session inactive) : réessaie quand le bureau est accessible.",
+        "Injection refusée par le compositeur (écran verrouillé ou session inactive) : réessaie quand le bureau est accessible.",
+    };
+
+    fn wlrInputOf(self: *Linux) ?*wlr_input.Input {
+        if (self.wl_input) |in| return in;
+        const env = self.session orelse return null;
+        const in = self.gpa.create(wlr_input.Input) catch return null;
+        in.* = .init(self.gpa, self.io, env, self.xkb);
+        if (self.wlr) |w| if (w.extent()) |e| {
+            in.extent = e;
+        };
+        self.wl_input = in;
+        return in;
+    }
+
+    /// Under wlroots: the capability (P3), the kill switch armed, the
+    /// guardian running, no lock, no system dialog active (US-110, US-112,
+    /// US-121).
+    fn wlrInput(self: *Linux) ?*wlr_input.Input {
+        const ks = self.wlr_kill orelse {
+            if (self.refused == null) self.refused = self.caps.refusalOf(.pointer) orelse wlr_guardian.absent_text;
+            return null;
+        };
+        if (ks.locked.load(.acquire)) {
+            self.refused = self.lockedText();
+            return null;
+        }
+        if (!ks.armed.load(.acquire)) {
+            self.refused = self.caps.refusalOf(.pointer) orelse detect.unreadable_pointers;
+            return null;
+        }
+        if (!wlr_guardian.running()) {
+            self.refused = wlr_guardian.absent_text;
+            return null;
+        }
+        var name_buf: [96]u8 = undefined;
+        if (ks.systemDialog(&name_buf)) |name| {
+            self.refused = std.fmt.bufPrint(&self.text_buf, system_dialog_text, .{name}) catch "Un dialogue système est ouvert : réponds-y toi-même. Aucune action exécutée.";
+            return null;
+        }
+        const in = self.wlrInputOf() orelse return null;
+        if (self.wlr.?.extent()) |e| in.extent = e;
+        return in;
+    }
+
+    /// The refusal a failed wlroots input call leaves.
+    fn wlrFailed(self: *Linux, in: *wlr_input.Input, e: input.InputError) input.InputError {
+        if (e == error.Unmappable) return e;
+        if (self.refused == null) self.refused = switch (in.fail) {
+            .none, .closed, .suspended => wlr_input.closed_text,
+            .open => if (!wlr_guardian.running()) wlr_guardian.absent_text else wlr_input.open_failed_text,
+            .keymap => wlr_input.keymap_text,
+            .halted => self.pausedMessage() orelse core.control.paused_message,
+            .reserved => reserved_text,
+        };
+        return error.InputBlocked;
     }
 
     /// The same combination, an ASCII letter in either case: `N` is Shift
@@ -731,11 +919,13 @@ pub const Linux = struct {
     /// the session stopped.
     pub fn releaseAllInputs(self: *Linux) void {
         if (self.input) |in| in.releaseAll();
+        if (self.wl_input) |in| in.releaseAll();
     }
 
     /// Real pointer events through EI (US-090): physical pixels become
     /// stage points (logical, A29).
     pub fn sendMouse(self: *Linux, events: []const input.MouseEvent) input.InputError!void {
+        if (self.wlr != null) return self.wlrMouse(events);
         const in = self.inputFor(.pointer) orelse return error.InputBlocked;
         const g = self.desk().?;
         var buf: [16]gnome_input.Input.Mouse = undefined;
@@ -767,6 +957,36 @@ pub const Linux = struct {
             n += 1;
         }
         if (n > 0) in.mouse(buf[0..n], self.primeAt(in)) catch |err| return self.inputFailed(in, err);
+    }
+
+    /// Under wlroots: physical pixels to layout points, absolute motions.
+    fn wlrMouse(self: *Linux, events: []const input.MouseEvent) input.InputError!void {
+        _ = self.desktop(.pointer) orelse {
+            if (self.refused == null) self.gap("input");
+            return error.InputBlocked;
+        };
+        const in = self.wlrInput() orelse return error.InputBlocked;
+        const g = self.desk().?;
+        var buf: [16]wlr_input.Mouse = undefined;
+        var n: usize = 0;
+        for (events) |e| {
+            if (n == buf.len) {
+                in.mouse(buf[0..n]) catch |err| return self.wlrFailed(in, err);
+                n = 0;
+            }
+            buf[n] = switch (e) {
+                .move => |p| .{ .move = g.toLogical(p) orelse {
+                    self.deskFailed(g, .pointer);
+                    if (self.refused == null) self.refused = gnome_displays.unresponsive;
+                    return error.InputBlocked;
+                } },
+                .down => |b| .{ .down = b },
+                .up => |b| .{ .up = b },
+                .wheel => |w| .{ .wheel = .{ .horizontal = w.horizontal, .clicks = w.clicks } },
+            };
+            n += 1;
+        }
+        if (n > 0) in.mouse(buf[0..n]) catch |err| return self.wlrFailed(in, err);
     }
 
     /// Logical pixels below a display's top-left corner where a motion
@@ -829,6 +1049,13 @@ pub const Linux = struct {
     /// (US-091).
     pub fn keyCombo(self: *Linux, combo: keys.Combo, action: input.KeyAction) input.InputError!void {
         try self.needKeyboard();
+        if (self.wlr != null) {
+            _ = self.desktop(.keyboard) orelse return error.InputBlocked;
+            const in = self.wlrInput() orelse return error.InputBlocked;
+            in.combo(combo, action) catch |e| return self.wlrFailed(in, e);
+            self.typed += 1;
+            return;
+        }
         // Refused before any session opens; `Input.combo` compares the
         // resolved keys too, for a spelling this does not catch.
         if (self.kde != null and action != .release) if (self.rearm) |r| if (sameCombo(r, combo)) {
@@ -863,6 +1090,16 @@ pub const Linux = struct {
     /// the one character `key` names outside the layout.
     pub fn typeText(self: *Linux, units: []const u16) input.InputError!void {
         try self.needKeyboard();
+        if (self.wlr != null) {
+            _ = self.desktop(.keyboard) orelse return error.InputBlocked;
+            const in = self.wlrInput() orelse return error.InputBlocked;
+            var wit = std.unicode.Utf16LeIterator.init(units);
+            while (wit.nextCodepoint() catch return error.Unmappable) |cp| {
+                in.char(cp) catch |e| return self.wlrFailed(in, e);
+                self.typed += 1;
+            }
+            return;
+        }
         const in = self.inputFor(.keyboard) orelse return error.InputBlocked;
         var it = std.unicode.Utf16LeIterator.init(units);
         while (it.nextCodepoint() catch return error.Unmappable) |cp| {
@@ -945,6 +1182,14 @@ pub const Linux = struct {
     /// field to reach. Null when the text may go; the refusal otherwise.
     pub fn checkText(self: *Linux, arena: std.mem.Allocator, text: []const u8) ?[]const u8 {
         if (!self.caps.keyboard) return null;
+        // wlroots: the characters the layout lacks become keys of the
+        // virtual keyboard's keymap (US-110).
+        if (self.wlr != null) {
+            _ = self.desktop(.text) orelse return null;
+            const in = self.wlrInput() orelse return null;
+            const m = in.missing(arena, text) orelse return null;
+            return in.addKeys(m.syms);
+        }
         const in = self.inputFor(.keyboard) orelse return null;
         const m = in.missing(arena, text) orelse return null;
         if (self.caps.refusalOf(.text)) |why|
@@ -1099,6 +1344,7 @@ pub const Linux = struct {
     /// stream stays open, and a static screen sends no frame.
     pub fn capture(self: *Linux, index: usize, arena: std.mem.Allocator) display.CaptureResult {
         if (self.kde != null) return self.kdeCapture(index, arena);
+        if (self.wlr != null) return self.wlrCapture(index);
         const sc = self.castFor(.screen_capture) orelse return .{ .failed = self.refused orelse "unavailable" };
         const connector = self.connectorOf(index) orelse return .{ .failed = gnome_displays.unresponsive };
         const shot = sc.monitor(index, connector);
@@ -1115,9 +1361,10 @@ pub const Linux = struct {
     /// frame. `area` is the core's; the regions are the whole display's.
     pub fn changes(self: *Linux, index: usize, arena: std.mem.Allocator, area: ?display.Rect) display.CaptureResult {
         _ = area;
-        // ScreenShot2 gives no damage: the whole display is new.
-        if (self.kde != null) {
-            var got = self.kdeCapture(index, arena);
+        // ScreenShot2 and wlroots' copies give no damage: the whole display
+        // is new.
+        if (self.kde != null or self.wlr != null) {
+            var got = if (self.wlr != null) self.wlrCapture(index) else self.kdeCapture(index, arena);
             switch (got) {
                 .frame => |*f| f.dirty = arena.dupe(display.Rect, &.{self.displays()[index].rect}) catch &.{},
                 .failed => {},
@@ -1152,6 +1399,7 @@ pub const Linux = struct {
     pub fn captureWindow(self: *Linux, handle: u64) display.WindowCapture {
         if (!self.known(handle)) return .closed;
         if (self.kde != null) return self.kdeCaptureWindow(handle);
+        if (self.wlr != null) return self.wlrCaptureWindow(handle);
         const sc = self.castFor(.window_capture) orelse return .failed;
         const s = self.findWindow(self.scratch(), handle, .window_list) orelse return if (self.gapped()) .failed else .closed;
         if (s.w.minimized) return .minimized;
@@ -1232,6 +1480,57 @@ pub const Linux = struct {
         return .{ .ok = .{ .frame = .{ .pixels = img.pixels[base..], .width = cw, .height = ch, .stride = img.stride }, .rect = .{ .x = s.rect.x, .y = s.rect.y, .w = @intCast(cw), .h = @intCast(ch) } } };
     }
 
+    /// The wlroots desktop for capture `c`, or null with the refusal set:
+    /// none on a locked screen (FR-59).
+    fn wlrFor(self: *Linux, c: capabilities.Cap) ?*wlr.Desktop {
+        if (self.screenLocked()) {
+            self.refused = self.lockedText();
+            return null;
+        }
+        const d = self.desktop(c) orelse {
+            if (self.refused == null) self.gap("capture");
+            return null;
+        };
+        return d.wlroots;
+    }
+
+    pub const labwc_password_text = "Capture de l'écran refusée sous labwc : la fenêtre active contient un champ mot de passe dont la position est inconnue. Capture la fenêtre avec window.";
+
+    /// A display through ext-image-copy-capture, else wlr-screencopy
+    /// (US-122). Without window geometry (labwc) a password field of the
+    /// active window cannot be placed: the capture is refused.
+    fn wlrCapture(self: *Linux, index: usize) display.CaptureResult {
+        const w = self.wlrFor(.screen_capture) orelse return .{ .failed = self.refused orelse "unavailable" };
+        if (!w.geometry() and self.scan_focused_secret) {
+            self.refused = labwc_password_text;
+            return .{ .failed = labwc_password_text };
+        }
+        const img = self.wlr_cap.screen(w, index) catch |e| {
+            self.refused = wlr_capture.describe(e);
+            return .{ .failed = self.refused.? };
+        };
+        return .{ .frame = .{ .pixels = img.pixels, .width = img.width, .height = img.height, .stride = img.stride, .fresh = true } };
+    }
+
+    /// A window's own pixels, covered or not, through a source of its
+    /// foreign-toplevel handle (US-122). Without geometry its rectangle is
+    /// its image's, at the origin: AT-SPI's rectangles are relative to it.
+    fn wlrCaptureWindow(self: *Linux, handle: u64) display.WindowCapture {
+        const w = self.wlrFor(.window_capture) orelse return .failed;
+        const s = self.findWindow(self.scratch(), handle, .window_list) orelse return if (self.gapped()) .failed else .closed;
+        if (s.w.minimized) return .minimized;
+        const ext = w.extHandleOf(s.w.id) orelse return .closed;
+        const img = self.wlr_cap.window(w, ext) catch |e| {
+            if (e == error.Stopped and self.windowGone(s.w.id)) return .closed;
+            self.refused = wlr_capture.describe(e);
+            return .failed;
+        };
+        const rect: display.Rect = if (w.geometry()) s.rect else .{ .x = 0, .y = 0, .w = @intCast(img.width), .h = @intCast(img.height) };
+        const cw: u32 = @intCast(@max(1, @min(rect.w, @as(i32, @intCast(img.width)))));
+        const ch: u32 = @intCast(@max(1, @min(rect.h, @as(i32, @intCast(img.height)))));
+        return .{ .ok = .{ .frame = .{ .pixels = img.pixels, .width = cw, .height = ch, .stride = img.stride }, .rect = .{ .x = rect.x, .y = rect.y, .w = @intCast(cw), .h = @intCast(ch) } } };
+    }
+
     /// Which of the two scales the window's image is at: the one whose
     /// width lands nearest the image's extent on the row through the
     /// frame's middle (the last pixel whose alpha is not zero).
@@ -1307,6 +1606,7 @@ pub const Linux = struct {
         _ = self.scan_arena.reset(.retain_capacity);
         self.secrets = &.{};
         self.scan = .failed;
+        self.scan_focused_secret = false;
         const a = self.scan_arena.allocator();
         // Without the extension no window is known (reduced mode, PRD edge
         // case 3): the scan fails, which refuses a window's image only.
@@ -1330,6 +1630,7 @@ pub const Linux = struct {
         const tree = ax.read(a, link, w.win.pid, w.win.frame, self.space(), .{ .window = w.win, .values = false }) catch return;
         self.secrets = tree.secrets;
         self.scan = if (tree.partial or tree.truncated or tree.secret_unknown > 0) .failed else .ok;
+        if (window == null) self.scan_focused_secret = tree.secrets.len > 0 or tree.secret_unknown > 0;
     }
 
     pub fn secretScan(self: *Linux) display.SecretScan {
@@ -1412,7 +1713,7 @@ pub const Linux = struct {
                 .other_desktop = other,
             });
         }
-        if (stack) |to| to.* = try self.layersOf(arena, seen);
+        if (stack) |to| to.* = if (self.wlr != null) &.{} else try self.layersOf(arena, seen);
         return out.items;
     }
 
@@ -1461,6 +1762,8 @@ pub const Linux = struct {
     }
 
     pub fn windowLayers(self: *Linux, arena: std.mem.Allocator) []const display.Layer {
+        // No stacking order under wlroots (D1): nothing is occluded.
+        if (self.wlr != null) return &.{};
         const seen = self.readWindows(arena, .window_list) orelse return &.{};
         return self.layersOf(arena, seen) catch &.{};
     }
@@ -1609,6 +1912,10 @@ pub const Linux = struct {
         if (!self.known(handle)) return .closed;
         const s = self.findWindow(self.scratch(), handle, .window_manage) orelse return if (self.gapped()) .failed else .closed;
         const g = self.desk().?;
+        if (g == .wlroots and !g.wlroots.geometry()) {
+            self.refused = wlr.no_placement_labwc;
+            return .failed;
+        }
         return self.setResult(g, g.place(s.w.id, g.logical(frame)));
     }
 
@@ -1624,7 +1931,7 @@ pub const Linux = struct {
                 .closed => .closed,
                 .failed => .failed,
             }),
-            .gnome => self.setResult(g, g.setState(s.w.id, @tagName(state))),
+            .gnome, .wlroots => self.setResult(g, g.setState(s.w.id, @tagName(state))),
         };
     }
 
@@ -1662,6 +1969,7 @@ pub const Linux = struct {
             switch (g) {
                 .gnome => |x| x.failure = null,
                 .kde => |x| _ = x.takeFailure(),
+                .wlroots => |x| _ = x.takeFailure(),
             }
             return;
         };
@@ -1697,6 +2005,7 @@ pub const Linux = struct {
             switch (g) {
                 .gnome => |x| x.failure = null,
                 .kde => |x| _ = x.takeFailure(),
+                .wlroots => |x| _ = x.takeFailure(),
             }
             return false;
         };
@@ -2067,7 +2376,7 @@ pub const Linux = struct {
     /// The text of the clipboard's owner through Mutter's SelectionRead,
     /// 200 ms at most (US-098, A40).
     pub fn clipboardRead(self: *Linux, arena: std.mem.Allocator, max_chars: usize, cancel: *const std.atomic.Value(bool)) clipboard.Read {
-        if (self.kde != null) {
+        if (self.kde != null or self.wlr != null) {
             const k = self.kdeClipboard() orelse return .{ .failed = self.refused orelse "unavailable" };
             return k.read(arena, max_chars, cancel);
         }
@@ -2079,7 +2388,7 @@ pub const Linux = struct {
     /// served to each application that pastes it (US-098).
     pub fn clipboardWrite(self: *Linux, arena: std.mem.Allocator, text: []const u8, cancel: *const std.atomic.Value(bool)) clipboard.Write {
         _ = arena;
-        if (self.kde != null) {
+        if (self.kde != null or self.wlr != null) {
             const k = self.kdeClipboard() orelse return .{ .failed = self.refused orelse "unavailable" };
             return k.write(text, cancel);
         }
@@ -2087,15 +2396,19 @@ pub const Linux = struct {
         return cb.write(text, cancel);
     }
 
-    /// KDE's clipboard, refused on a locked screen (FR-59).
+    pub const wlroots_clipboard_text = "Presse-papiers indisponible : le compositeur n'offre ni ext-data-control ni wlr-data-control. Réessaie dans un instant.";
+
+    /// The data-control clipboard of KDE and wlroots, refused on a locked
+    /// screen (FR-59).
     fn kdeClipboard(self: *Linux) ?*kde_clipboard.Clipboard {
         if (self.screenLocked()) {
-            self.refused = locked_text_kde;
+            self.refused = if (self.wlr != null) self.lockedText() else locked_text_kde;
             return null;
         }
         if (self.kde_clip) |cb| return cb;
         const cb = self.gpa.create(kde_clipboard.Clipboard) catch return null;
         cb.* = .init(self.gpa, self.io, self.session.?);
+        if (self.wlr != null) cb.failed_text = wlroots_clipboard_text;
         self.kde_clip = cb;
         return cb;
     }
@@ -2162,6 +2475,13 @@ test {
     _ = @import("linux/kde/killswitch.zig");
     _ = @import("linux/kde/selftest_kde_image.zig");
     _ = @import("linux/kde/selftest_kde_background.zig");
+    _ = @import("linux/common/system_dialogs.zig");
+    _ = wlr;
+    _ = @import("linux/wlroots/sway.zig");
+    _ = wlr_capture;
+    _ = wlr_input;
+    _ = wlr_killswitch;
+    _ = wlr_guardian;
 }
 
 test "the pause shortcut is reserved in every spelling of its keys (FR-12, KDE)" {

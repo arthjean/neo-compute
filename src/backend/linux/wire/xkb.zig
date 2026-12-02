@@ -36,6 +36,16 @@ pub const Lib = struct {
     keymap_key_get_mods_for_level: *const c.xkb_keymap_key_get_mods_for_level,
     utf32_to_keysym: *const c.xkb_utf32_to_keysym,
     context_set_log_level: *const c.xkb_context_set_log_level,
+    // wlroots' virtual keyboard (US-110): the client compiles the keymap,
+    // adds keys to it, and reports the modifiers itself.
+    keymap_get_as_string: *const c.xkb_keymap_get_as_string,
+    keymap_key_get_name: *const c.xkb_keymap_key_get_name,
+    keysym_get_name: *const c.xkb_keysym_get_name,
+    state_new: *const c.xkb_state_new,
+    state_unref: *const c.xkb_state_unref,
+    state_update_key: *const c.xkb_state_update_key,
+    state_serialize_mods: *const c.xkb_state_serialize_mods,
+    state_serialize_layout: *const c.xkb_state_serialize_layout,
 
     /// The library named `name`, or null when it is missing or lacks one
     /// of the functions.
@@ -83,9 +93,41 @@ pub const Keymap = struct {
         return .{ .lib = lib, .context = ctx, .keymap = km };
     }
 
+    /// The keymap of the session's layout names (`XKB_DEFAULT_LAYOUT` and
+    /// the other `XKB_DEFAULT_*`, which sway and labwc read too), else
+    /// xkeyboard-config's defaults (US-110).
+    pub fn fromEnvironment(lib: *const Lib) ?Keymap {
+        const ctx = lib.context_new(c.XKB_CONTEXT_NO_FLAGS) orelse return null;
+        lib.context_set_log_level(ctx, c.XKB_LOG_LEVEL_CRITICAL);
+        const km = lib.keymap_new_from_names(ctx, null, c.XKB_KEYMAP_COMPILE_NO_FLAGS) orelse {
+            lib.context_unref(ctx);
+            return null;
+        };
+        return .{ .lib = lib, .context = ctx, .keymap = km };
+    }
+
     pub fn deinit(k: Keymap) void {
         k.lib.keymap_unref(k.keymap);
         k.lib.context_unref(k.context);
+    }
+
+    /// The keymap as text (XKB_KEYMAP_FORMAT_TEXT_V1), allocated from `a`.
+    pub fn asText(k: Keymap, a: std.mem.Allocator) ?[]u8 {
+        const p = k.lib.keymap_get_as_string(k.keymap, c.XKB_KEYMAP_FORMAT_TEXT_V1) orelse return null;
+        defer std.c.free(p);
+        return a.dupe(u8, std.mem.span(p)) catch null;
+    }
+
+    /// Whether XKB keycode `kc` names no key of this keymap.
+    pub fn freeKeycode(k: Keymap, kc: u32) bool {
+        return k.lib.keymap_key_get_name(k.keymap, kc) == null;
+    }
+
+    /// The name of `keysym` (`eacute`, `U1F600`) into `buf`.
+    pub fn keysymName(k: Keymap, keysym: u32, buf: []u8) ?[]const u8 {
+        const n = k.lib.keysym_get_name(keysym, buf.ptr, buf.len);
+        if (n <= 0 or @as(usize, @intCast(n)) >= buf.len) return null;
+        return buf[0..@intCast(n)];
     }
 
     pub fn layoutName(k: Keymap, group: u32) []const u8 {
@@ -170,7 +212,113 @@ pub const Keymap = struct {
     }
 };
 
+/// The modifiers and layout of a keyboard whose keys this client presses
+/// itself (wlroots' virtual keyboard reports neither, US-110).
+pub const State = struct {
+    lib: *const Lib,
+    state: *c.struct_xkb_state,
+
+    pub fn init(k: Keymap) ?State {
+        return .{ .lib = k.lib, .state = k.lib.state_new(k.keymap) orelse return null };
+    }
+
+    pub fn deinit(s: State) void {
+        s.lib.state_unref(s.state);
+    }
+
+    /// An evdev key pressed or released.
+    pub fn update(s: State, key: u32, down: bool) void {
+        _ = s.lib.state_update_key(s.state, key + 8, if (down) c.XKB_KEY_DOWN else c.XKB_KEY_UP);
+    }
+
+    pub const Mods = struct { depressed: u32, latched: u32, locked: u32, group: u32 };
+
+    pub fn mods(s: State) Mods {
+        return .{
+            .depressed = s.lib.state_serialize_mods(s.state, c.XKB_STATE_MODS_DEPRESSED),
+            .latched = s.lib.state_serialize_mods(s.state, c.XKB_STATE_MODS_LATCHED),
+            .locked = s.lib.state_serialize_mods(s.state, c.XKB_STATE_MODS_LOCKED),
+            .group = s.lib.state_serialize_layout(s.state, c.XKB_STATE_LAYOUT_EFFECTIVE),
+        };
+    }
+};
+
+/// A keymap's text with one key per keysym of `extra` added, each on an XKB
+/// keycode `base` names no key of (US-110): `<NCnn> = kc;` in its keycodes,
+/// `key <NCnn> { [ name ] };` in its symbols. `codes` receives the evdev
+/// keycode of each. Null when the text has no such sections, or no free
+/// keycode is left.
+pub fn withKeys(a: std.mem.Allocator, base: Keymap, base_text: []const u8, extra: []const u32, codes: []u32) ?[]u8 {
+    const kc_at = sectionEnd(base_text, "xkb_keycodes") orelse return null;
+    const sym_at = sectionEnd(base_text, "xkb_symbols") orelse return null;
+    if (kc_at > sym_at) return null;
+    var keycodes: std.Io.Writer.Allocating = .init(a);
+    defer keycodes.deinit();
+    var symbols: std.Io.Writer.Allocating = .init(a);
+    defer symbols.deinit();
+    // Below the keymap's own maximum (708 under evdev) many codes name no
+    // key; codes past 255 reach Wayland clients whole.
+    var kc: u32 = 255;
+    const max = base.lib.keymap_max_keycode(base.keymap);
+    for (extra, codes, 0..) |sym, *out, i| {
+        while (kc < max and !base.freeKeycode(kc)) kc += 1;
+        if (kc >= max) return null;
+        var name_buf: [64]u8 = undefined;
+        const name = base.keysymName(sym, &name_buf) orelse return null;
+        keycodes.writer.print("\t<NC{d:0>2}> = {d};\n", .{ i, kc }) catch return null;
+        symbols.writer.print("\tkey <NC{d:0>2}> {{ [ {s} ] }};\n", .{ i, name }) catch return null;
+        out.* = kc - 8;
+        kc += 1;
+    }
+    return std.mem.concat(a, u8, &.{ base_text[0..kc_at], keycodes.written(), base_text[kc_at..sym_at], symbols.written(), base_text[sym_at..] }) catch null;
+}
+
+/// Where the closing `};` of section `name` begins: the first line that
+/// is only that after the section's start.
+fn sectionEnd(text: []const u8, name: []const u8) ?usize {
+    const start = std.mem.indexOf(u8, text, name) orelse return null;
+    const end = std.mem.indexOfPos(u8, text, start, "\n};") orelse return null;
+    return end + 1;
+}
+
 const testing = std.testing;
+
+test "keys added on free keycodes compile and type their keysyms" {
+    var lib = Lib.load(library_name) orelse return error.SkipZigTest;
+    const us = named(&lib, "us") orelse return error.SkipZigTest;
+    defer us.deinit();
+    const a = testing.allocator;
+    const base = us.asText(a) orelse return error.SkipZigTest;
+    defer a.free(base);
+    const extra = [_]u32{ us.keysymOf('é'), us.keysymOf(0x1F600), us.keysymOf('中') };
+    var codes: [3]u32 = undefined;
+    const t = withKeys(a, us, base, &extra, &codes) orelse return error.NoFreeKeycode;
+    defer a.free(t);
+    const buf = try a.alloc(u8, t.len + 1);
+    defer a.free(buf);
+    const km = Keymap.fromString(&lib, t, buf) orelse return error.DidNotCompile;
+    defer km.deinit();
+    for (extra, codes) |sym, code| {
+        const s = km.find(sym, 0) orelse return error.KeysymMissing;
+        try testing.expectEqual(code, s.key);
+        try testing.expectEqual(@as(u32, 0), s.mods);
+    }
+    // The layout's own keys are unchanged.
+    try testing.expectEqual(Stroke{ .key = 30, .mods = 0 }, km.find(km.keysymOf('a'), 0).?);
+}
+
+test "a state reports Shift while its key is held" {
+    var lib = Lib.load(library_name) orelse return error.SkipZigTest;
+    const us = named(&lib, "us") orelse return error.SkipZigTest;
+    defer us.deinit();
+    const st = State.init(us) orelse return error.SkipZigTest;
+    defer st.deinit();
+    st.update(42, true);
+    const shift = @as(u32, 1) << us.modIndex("Shift").?;
+    try testing.expectEqual(shift, st.mods().depressed);
+    st.update(42, false);
+    try testing.expectEqual(@as(u32, 0), st.mods().depressed);
+}
 
 /// A keymap compiled from the system's layouts (xkeyboard-config).
 fn named(lib: *const Lib, layout: [*:0]const u8) ?Keymap {

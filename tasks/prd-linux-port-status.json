@@ -81,7 +81,7 @@
     {
       "id": "EP-028",
       "title": "wlroots (sway, labwc)",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P2",
       "stories_total": 6,
       "stories_done": 0
@@ -823,7 +823,7 @@
       "id": "US-110",
       "title": "Pointeur et clavier virtuels sous wlroots",
       "epic": "EP-028",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P2",
       "size": "M",
       "blocked_by": [
@@ -841,7 +841,7 @@
       "id": "US-121",
       "title": "Gardien de relâche et entrée physique sous wlroots",
       "epic": "EP-028",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P2",
       "size": "M",
       "blocked_by": [
@@ -857,7 +857,7 @@
       "id": "US-125",
       "title": "Pause et réarmement sous wlroots",
       "epic": "EP-028",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P2",
       "size": "S",
       "blocked_by": [
@@ -873,7 +873,7 @@
       "id": "US-111",
       "title": "Fenêtres sous wlroots",
       "epic": "EP-028",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P2",
       "size": "M",
       "blocked_by": [
@@ -890,7 +890,7 @@
       "id": "US-122",
       "title": "Capture sous wlroots",
       "epic": "EP-028",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P2",
       "size": "M",
       "blocked_by": [
@@ -906,7 +906,7 @@
       "id": "US-112",
       "title": "Presse-papiers, libellé, pointeur et limites sous wlroots",
       "epic": "EP-028",
-      "status": "TODO",
+      "status": "IN_PROGRESS",
       "priority": "P2",
       "size": "S",
       "blocked_by": [

@@ -1,6 +1,9 @@
-//! KDE's clipboard through `ext-data-control-v1` (US-108): a client that
-//! reads and sets the selection without a focused surface, which KWin
-//! offers any client.
+//! The clipboard of KDE (US-108) and wlroots (US-112) through
+//! `ext-data-control-v1`, else wlroots' `zwlr_data_control_manager_v1`: a
+//! client that reads and sets the selection without a focused surface,
+//! which KWin, sway and labwc offer any client. Both protocols have the
+//! same requests and events in the same order: one set of opcodes serves
+//! both, with the interfaces chosen at the first use.
 //!
 //! The connection lives on a thread of its own: another application may
 //! paste the text this client owns at any moment, between tools, and the
@@ -35,6 +38,35 @@ const Op = enum(u8) { none, set, read };
 
 const Offer = struct { id: u32, mimes: std.ArrayList([]u8) = .empty };
 
+/// The interfaces of one data-control protocol.
+const Proto = struct {
+    manager: *const wl.Interface,
+    device: *const wl.Interface,
+    source: *const wl.Interface,
+    offer: *const wl.Interface,
+
+    fn of(comptime m: type, comptime d: type, comptime s: type, comptime o: type) Proto {
+        return .{ .manager = &m.interface, .device = &d.interface, .source = &s.interface, .offer = &o.interface };
+    }
+};
+
+const ext_proto: Proto = .of(ifc.ext_data_control_manager_v1, ifc.ext_data_control_device_v1, ifc.ext_data_control_source_v1, ifc.ext_data_control_offer_v1);
+const wlr_proto: Proto = .of(ifc.zwlr_data_control_manager_v1, ifc.zwlr_data_control_device_v1, ifc.zwlr_data_control_source_v1, ifc.zwlr_data_control_offer_v1);
+
+comptime {
+    // One set of opcodes for both protocols.
+    const pairs = .{
+        .{ ifc.ext_data_control_manager_v1, ifc.zwlr_data_control_manager_v1 },
+        .{ ifc.ext_data_control_device_v1, ifc.zwlr_data_control_device_v1 },
+        .{ ifc.ext_data_control_source_v1, ifc.zwlr_data_control_source_v1 },
+        .{ ifc.ext_data_control_offer_v1, ifc.zwlr_data_control_offer_v1 },
+    };
+    for (pairs) |p| {
+        for (p[0].interface.requests, 0..) |r, i| std.debug.assert(std.mem.eql(u8, r.name, p[1].interface.requests[i].name) and r.args.len == p[1].interface.requests[i].args.len);
+        for (p[0].interface.events, 0..) |e, i| std.debug.assert(std.mem.eql(u8, e.name, p[1].interface.events[i].name) and e.args.len == p[1].interface.events[i].args.len);
+    }
+}
+
 pub const Clipboard = struct {
     gpa: Allocator,
     io: std.Io,
@@ -48,12 +80,17 @@ pub const Clipboard = struct {
     answer: Answer = .{ .failed = open_failed_text },
     data: std.ArrayList(u8) = .empty,
     formats_out: std.ArrayList([]const u8) = .empty,
-    /// Selection changes KWin announced, and pastes of the owned text.
+    /// The refusal when no data-control protocol answers, naming the
+    /// compositor.
+    failed_text: []const u8 = open_failed_text,
+    /// Selection changes the compositor announced, and pastes of the owned
+    /// text.
     owner_changes: std.atomic.Value(u32) = .init(0),
     transfers: std.atomic.Value(u32) = .init(0),
 
     // Thread state.
     conn: ?wl.Connection = null,
+    proto: Proto = ext_proto,
     manager: u32 = 0,
     device: u32 = 0,
     source: u32 = 0,
@@ -107,7 +144,7 @@ pub const Clipboard = struct {
     }
 
     fn request(cb: *Clipboard, op: Op, text: []const u8, wait_ms: u32, cancel: *const std.atomic.Value(bool)) ?Answer {
-        if (!cb.ensureThread()) return .{ .failed = open_failed_text };
+        if (!cb.ensureThread()) return .{ .failed = cb.failed_text };
         const deadline = sock.nowNs() + @as(u64, wait_ms) * std.time.ns_per_ms;
         while (cb.op.load(.acquire) != .none) {
             if (sock.nowNs() > deadline or cancel.load(.acquire)) return null;
@@ -126,11 +163,11 @@ pub const Clipboard = struct {
     }
 
     pub fn write(cb: *Clipboard, text: []const u8, cancel: *const std.atomic.Value(bool)) Write {
-        const a = cb.request(.set, text, 1500, cancel) orelse return .{ .failed = open_failed_text };
+        const a = cb.request(.set, text, 1500, cancel) orelse return .{ .failed = cb.failed_text };
         return switch (a) {
             .ok => .ok,
             .failed => |m| .{ .failed = m },
-            else => .{ .failed = open_failed_text },
+            else => .{ .failed = cb.failed_text },
         };
     }
 
@@ -148,7 +185,7 @@ pub const Clipboard = struct {
             .empty => .{ .failed = empty_text },
             .unresponsive => .{ .failed = unresponsive_text },
             .failed => |m| .{ .failed = m },
-            .ok => .{ .failed = open_failed_text },
+            .ok => .{ .failed = cb.failed_text },
         };
     }
 
@@ -182,11 +219,16 @@ pub const Clipboard = struct {
         const c = &cb.conn.?;
         const deadline = sock.nowNs() + 1000 * std.time.ns_per_ms;
         c.readRegistry(deadline) catch return cb.fail();
-        const mg = c.global("ext_data_control_manager_v1") orelse return cb.fail();
         const sg = c.global("wl_seat") orelse return cb.fail();
-        cb.manager = c.bind(mg, ifc.ext_data_control_manager_v1) catch return cb.fail();
+        if (c.global("ext_data_control_manager_v1")) |mg| {
+            cb.proto = ext_proto;
+            cb.manager = c.bind(mg, ifc.ext_data_control_manager_v1) catch return cb.fail();
+        } else if (c.global("zwlr_data_control_manager_v1")) |mg| {
+            cb.proto = wlr_proto;
+            cb.manager = c.bind(mg, ifc.zwlr_data_control_manager_v1) catch return cb.fail();
+        } else return cb.fail();
         const seat = c.bind(sg, ifc.wl_seat) catch return cb.fail();
-        cb.device = c.newId(&ifc.ext_data_control_device_v1.interface) catch return cb.fail();
+        cb.device = c.newId(cb.proto.device) catch return cb.fail();
         c.request(cb.manager, ifc.ext_data_control_manager_v1.request.get_data_device, &.{ .{ .new_id = cb.device }, .{ .object = seat } }) catch return cb.fail();
         // The current selection comes at once, through the sink.
         c.roundtrip(deadline, Sink{ .cb = cb }) catch return cb.fail();
@@ -239,15 +281,24 @@ pub const Clipboard = struct {
         return null;
     }
 
+    fn is(e: wl.Event, iface: *const wl.Interface, opcode: u16) bool {
+        return e.interface == iface and e.opcode == opcode;
+    }
+
+    /// Which protocol serves, for the selftest.
+    pub fn protocol(cb: *const Clipboard) []const u8 {
+        return cb.proto.manager.name;
+    }
+
     fn onEvent(cb: *Clipboard, e: wl.Event) void {
         const c = &cb.conn.?;
-        if (e.is(ifc.ext_data_control_device_v1, ifc.ext_data_control_device_v1.event.data_offer)) {
+        if (is(e, cb.proto.device, ifc.ext_data_control_device_v1.event.data_offer)) {
             cb.pending.append(cb.gpa, .{ .id = e.args[0].new_id }) catch {};
-        } else if (e.is(ifc.ext_data_control_offer_v1, ifc.ext_data_control_offer_v1.event.offer)) {
+        } else if (is(e, cb.proto.offer, ifc.ext_data_control_offer_v1.event.offer)) {
             const o = cb.offerOf(e.object) orelse return;
             const m = cb.gpa.dupe(u8, e.args[0].string orelse return) catch return;
             o.mimes.append(cb.gpa, m) catch cb.gpa.free(m);
-        } else if (e.is(ifc.ext_data_control_device_v1, ifc.ext_data_control_device_v1.event.selection)) {
+        } else if (is(e, cb.proto.device, ifc.ext_data_control_device_v1.event.selection)) {
             if (cb.current) |*o| cb.freeOffer(o);
             cb.current = null;
             const id = e.args[0].object;
@@ -256,9 +307,9 @@ pub const Clipboard = struct {
                 break;
             };
             _ = cb.owner_changes.fetchAdd(1, .acq_rel);
-        } else if (e.is(ifc.ext_data_control_device_v1, ifc.ext_data_control_device_v1.event.finished)) {
+        } else if (is(e, cb.proto.device, ifc.ext_data_control_device_v1.event.finished)) {
             cb.close();
-        } else if (e.is(ifc.ext_data_control_source_v1, ifc.ext_data_control_source_v1.event.send)) {
+        } else if (is(e, cb.proto.source, ifc.ext_data_control_source_v1.event.send)) {
             const fd = e.args[1].fd;
             defer _ = linux.close(fd);
             if (e.object != cb.source) return;
@@ -269,7 +320,7 @@ pub const Clipboard = struct {
                 off += n;
             }
             _ = cb.transfers.fetchAdd(1, .acq_rel);
-        } else if (e.is(ifc.ext_data_control_source_v1, ifc.ext_data_control_source_v1.event.cancelled)) {
+        } else if (is(e, cb.proto.source, ifc.ext_data_control_source_v1.event.cancelled)) {
             c.request(e.object, ifc.ext_data_control_source_v1.request.destroy, &.{}) catch {};
             if (e.object == cb.source) cb.source = 0;
         }
@@ -288,21 +339,21 @@ pub const Clipboard = struct {
     }
 
     fn doSet(cb: *Clipboard) Answer {
-        if (!cb.open()) return .{ .failed = open_failed_text };
+        if (!cb.open()) return .{ .failed = cb.failed_text };
         const c = &cb.conn.?;
         cb.owned.clearRetainingCapacity();
         cb.owned.appendSlice(cb.gpa, cb.req_text.items) catch return .{ .failed = "Mémoire insuffisante : réessaie." };
-        const src = c.newId(&ifc.ext_data_control_source_v1.interface) catch return .{ .failed = open_failed_text };
-        c.request(cb.manager, ifc.ext_data_control_manager_v1.request.create_data_source, &.{.{ .new_id = src }}) catch return .{ .failed = open_failed_text };
-        for (text_mimes) |m| c.request(src, ifc.ext_data_control_source_v1.request.offer, &.{.{ .string = m }}) catch return .{ .failed = open_failed_text };
-        c.request(cb.device, ifc.ext_data_control_device_v1.request.set_selection, &.{.{ .object = src }}) catch return .{ .failed = open_failed_text };
+        const src = c.newId(cb.proto.source) catch return .{ .failed = cb.failed_text };
+        c.request(cb.manager, ifc.ext_data_control_manager_v1.request.create_data_source, &.{.{ .new_id = src }}) catch return .{ .failed = cb.failed_text };
+        for (text_mimes) |m| c.request(src, ifc.ext_data_control_source_v1.request.offer, &.{.{ .string = m }}) catch return .{ .failed = cb.failed_text };
+        c.request(cb.device, ifc.ext_data_control_device_v1.request.set_selection, &.{.{ .object = src }}) catch return .{ .failed = cb.failed_text };
         cb.source = src;
-        c.roundtrip(sock.deadlineIn(1000), Sink{ .cb = cb }) catch return .{ .failed = open_failed_text };
+        c.roundtrip(sock.deadlineIn(1000), Sink{ .cb = cb }) catch return .{ .failed = cb.failed_text };
         return .ok;
     }
 
     fn doRead(cb: *Clipboard, a: Allocator) Answer {
-        if (!cb.open()) return .{ .failed = open_failed_text };
+        if (!cb.open()) return .{ .failed = cb.failed_text };
         const o = cb.current orelse return .empty;
         for (o.mimes.items) |m| if (std.mem.eql(u8, m, secret_mime)) return .secret;
         // This client's own text: answered from it, since the compositor
@@ -321,12 +372,12 @@ pub const Clipboard = struct {
             return .{ .no_text = cb.formats_out.items };
         };
         var fds: [2]i32 = undefined;
-        if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return .{ .failed = open_failed_text };
+        if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return .{ .failed = cb.failed_text };
         defer _ = linux.close(fds[0]);
         const c = &cb.conn.?;
         c.request(o.id, ifc.ext_data_control_offer_v1.request.receive, &.{ .{ .string = chosen }, .{ .fd = fds[1] } }) catch {
             _ = linux.close(fds[1]);
-            return .{ .failed = open_failed_text };
+            return .{ .failed = cb.failed_text };
         };
         _ = linux.close(fds[1]);
         cb.data.clearRetainingCapacity();

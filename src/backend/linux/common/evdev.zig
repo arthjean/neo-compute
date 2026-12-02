@@ -301,6 +301,68 @@ pub fn scan(out: *Scan, dir: []const u8, udev_dir: []const u8, extent: [2]f32) v
     }
 }
 
+/// `--physical-input simulated` (P12, US-110): a FIFO at `path` that a
+/// test bench writes `input_event` records into, read as one relative
+/// mouse. Opened read and write, so that no writer leaves it at its end.
+/// Only a `-Dtest-hooks` build in a bench calls it (`benchOnly`).
+pub fn simulated(out: *Scan, path: [:0]const u8) bool {
+    if (out.len == out.devices.len) return false;
+    _ = linux.unlink(path);
+    if (linux.errno(linux.mknodat(linux.AT.FDCWD, path, linux.S.IFIFO | 0o600, 0)) != .SUCCESS) return false;
+    const rc = linux.open(path, .{ .ACCMODE = .RDWR, .NONBLOCK = true, .CLOEXEC = true }, 0);
+    if (linux.errno(rc) != .SUCCESS) return false;
+    var d: Device = .{ .fd = @intCast(rc) };
+    d.path_len = @min(path.len, d.path_buf.len);
+    @memcpy(d.path_buf[0..d.path_len], path[0..d.path_len]);
+    const name = "simulated (test bench)";
+    d.name_len = name.len;
+    @memcpy(d.name_buf[0..name.len], name);
+    out.devices[out.len] = d;
+    out.len += 1;
+    return true;
+}
+
+/// P12: a simulated physical source only in a test bench of
+/// tools/linux-session, `NC_SESSION` set and `XDG_RUNTIME_DIR` under
+/// `/run/user/<uid>/nc-`.
+pub fn inBench(env: *const std.process.Environ.Map) bool {
+    if (env.get("NC_SESSION") == null) return false;
+    const rt = env.get("XDG_RUNTIME_DIR") orelse return false;
+    var buf: [64]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&buf, "/run/user/{d}/nc-", .{linux.getuid()}) catch return false;
+    return std.mem.startsWith(u8, rt, prefix) and std.mem.indexOf(u8, rt, "..") == null;
+}
+
+/// Where the simulated source of process `pid` lies.
+pub fn simulatedPath(buf: []u8, env: *const std.process.Environ.Map, pid: i32) ?[:0]const u8 {
+    return std.fmt.bufPrintSentinel(buf, "{s}/nc-physical-{d}", .{ env.get("XDG_RUNTIME_DIR") orelse return null, pid }, 0) catch null;
+}
+
+/// One simulated gesture as `input_event` records, dated now.
+pub fn simulatedEvents(out: []InputEvent, kind: union(enum) { motion: [2]i32, button: struct { code: u16, down: bool } }) []InputEvent {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    const at = struct {
+        fn ev(t: linux.timespec, ty: u16, code: u16, v: i32) InputEvent {
+            return .{ .sec = @intCast(t.sec), .usec = @intCast(@divTrunc(t.nsec, 1000)), .type = ty, .code = code, .value = v };
+        }
+    };
+    var n: usize = 0;
+    switch (kind) {
+        .motion => |m| {
+            out[n] = at.ev(ts, EV_REL, REL_X, m[0]);
+            out[n + 1] = at.ev(ts, EV_REL, REL_Y, m[1]);
+            n += 2;
+        },
+        .button => |b| {
+            out[n] = at.ev(ts, EV_KEY, b.code, @intFromBool(b.down));
+            n += 1;
+        },
+    }
+    out[n] = at.ev(ts, EV_SYN, SYN_REPORT, 0);
+    return out[0 .. n + 1];
+}
+
 /// Reads what a device has, without blocking, into gestures.
 pub fn drain(d: *Device, out: *std.ArrayList(Event), a: Allocator) !bool {
     var buf: [64]InputEvent = undefined;

@@ -1,0 +1,22 @@
+<!-- Introspection of org.freedesktop.login1, recorded from systemd 262 on Fedora 45:
+     gdbus introspect --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 --xml
+     gdbus introspect --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1/session/auto --xml
+     systemd installs no XML of its interfaces. Kept: the session of a process and its lock hint, which
+     the wlroots kill switch reads (A47, FR-59), and SetLockedHint for the selftest's fake logind. -->
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"https://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+ <interface name="org.freedesktop.login1.Manager">
+  <method name="GetSessionByPID">
+   <arg type="u" name="pid" direction="in"/>
+   <arg type="o" name="object_path" direction="out"/>
+  </method>
+ </interface>
+ <interface name="org.freedesktop.login1.Session">
+  <property name="LockedHint" type="b" access="read">
+  </property>
+  <method name="SetLockedHint">
+   <arg type="b" name="locked" direction="in"/>
+  </method>
+ </interface>
+</node>
