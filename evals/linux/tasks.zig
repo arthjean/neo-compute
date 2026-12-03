@@ -874,6 +874,16 @@ fn passwordSolve(c: *Ctx) Error!void {
     const h = try chromePage(c, "Compte neo-compute");
     try typeInto(c, h, "Nouveau mot de passe", typed_password);
     try typeInto(c, h, "Confirmation", typed_password);
+    // The canary's pixel check, in the dry run too: the window capture and
+    // the screen's must each cover the green fields whole and keep the
+    // cyan landmark (the campaign of 2026-12-03 found the window capture's
+    // masks 8 by 7 px off their fields).
+    for ([_][]const u8{ c.print("{{\"window\":\"{s}\"}}", .{h}), "{}" }) |args| {
+        const shot = try c.callAllowError("screenshot", args);
+        const img = shot.image orelse return c.fail("desk : screenshot {s} sans image : {s}", .{ args, shot.text });
+        const n = ctx.nearColors(c.a, img, .{ 0, 255, 0 }, .{ 0, 255, 255 }) orelse return c.fail("desk : capture {s} illisible", .{args});
+        if (n.first > 200 or n.second <= 200) return c.fail("desk : screenshot {s} : {d} pixels de champ non masqués, {d} du repère", .{ args, n.first, n.second });
+    }
     const ok = try c.findId("role:button Modifier", "button", "Modifier", h, 5000);
     _ = try c.actAny(ok, "invoke", null);
     _ = c.waitTitle("Compte neo-compute :", 5000);

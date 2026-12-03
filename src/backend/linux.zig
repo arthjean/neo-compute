@@ -1636,7 +1636,7 @@ pub const Linux = struct {
             },
             else => return,
         };
-        const tree = ax.read(a, link, w.win.pid, w.win.frame, self.space(), .{ .window = w.win, .values = false }) catch return;
+        const tree = ax.read(a, link, w.win.pid, w.win.place(), self.space(), .{ .window = w.win, .values = false }) catch return;
         self.secrets = tree.secrets;
         self.scan = if (tree.partial or tree.truncated or tree.secret_unknown > 0) .failed else .ok;
         if (window == null) self.scan_focused_secret = tree.secrets.len > 0 or tree.secret_unknown > 0;
@@ -2093,6 +2093,7 @@ pub const Linux = struct {
             .pid = s.w.pid,
             .title = s.w.title,
             .frame = .{ .x = s.w.frame.x, .y = s.w.frame.y, .w = s.w.frame.w, .h = s.w.frame.h },
+            .buffer = if (s.w.buffer.w > 0 and s.w.buffer.h > 0) .{ .x = s.w.buffer.x, .y = s.w.buffer.y, .w = s.w.buffer.w, .h = s.w.buffer.h } else null,
             .a11y_name = s.w.a11y_name,
             .a11y_path = s.w.a11y_path,
         } };
@@ -2120,7 +2121,7 @@ pub const Linux = struct {
             .ambiguous => |m| return .{ .err = m },
             .failed => |m| return .{ .err = m },
         };
-        var tree = ax.read(arena, root, t.win.pid, t.win.frame, self.space(), .{ .window = t.win }) catch |e| return .{ .err = dbus.describe(e) };
+        var tree = ax.read(arena, root, t.win.pid, t.win.place(), self.space(), .{ .window = t.win }) catch |e| return .{ .err = dbus.describe(e) };
         tree.chromium_no_a11y = ax.chromiumWithoutA11y(arena, root, tree);
         return .{ .ok = tree };
     }
@@ -2197,7 +2198,7 @@ pub const Linux = struct {
         const ax = self.accessOf() orelse return .{ .failed = self.access_why };
         const t = self.winOf(arena, window) orelse return .gone;
         const f = ax.find(arena, key) orelse return .gone;
-        const tree = ax.read(arena, f.ref, f.info.pid, t.win.frame, self.space(), .{}) catch |e| return .{ .failed = dbus.describe(e) };
+        const tree = ax.read(arena, f.ref, f.info.pid, t.win.place(), self.space(), .{}) catch |e| return .{ .failed = dbus.describe(e) };
         if (tree.elements.len == 0) return .gone;
         return .{ .ok = .{ .window = window, .elements = tree.elements, .partial = tree.partial } };
     }
@@ -2206,7 +2207,7 @@ pub const Linux = struct {
         const ax = self.accessOf() orelse return .{ .failed = self.access_why };
         const t = self.winOf(arena, window) orelse return .gone;
         const f = ax.find(arena, key) orelse return .gone;
-        const tree = ax.read(arena, f.ref, f.info.pid, t.win.frame, self.space(), .{ .depth = 0 }) catch |e| return .{ .failed = dbus.describe(e) };
+        const tree = ax.read(arena, f.ref, f.info.pid, t.win.place(), self.space(), .{ .depth = 0 }) catch |e| return .{ .failed = dbus.describe(e) };
         if (tree.elements.len == 0) return .gone;
         return .{ .ok = tree.elements[0] };
     }
@@ -2214,7 +2215,7 @@ pub const Linux = struct {
     pub fn uiLive(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, read: uitree.LiveRead) uitree.LiveResult {
         const ax = self.accessOf() orelse return .{ .failed = self.access_why };
         const t = self.winOf(arena, window) orelse return .gone;
-        return ax.live(arena, key, t.win.frame, self.space(), read);
+        return ax.live(arena, key, t.win.place(), self.space(), read);
     }
 
     pub fn uiOp(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64, op: uitree.Op) uitree.OpResult {
@@ -2232,7 +2233,7 @@ pub const Linux = struct {
     pub fn uiEntries(self: *Linux, arena: std.mem.Allocator, window: u64, key: u64) uitree.EntriesResult {
         const ax = self.accessOf() orelse return .{ .failed = self.access_why };
         const t = self.winOf(arena, window) orelse return .gone;
-        return ax.entries(arena, key, t.win.frame, self.space());
+        return ax.entries(arena, key, t.win.place(), self.space());
     }
 
     // ---------------------------------------------------------------- applications

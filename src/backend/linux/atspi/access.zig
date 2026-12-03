@@ -15,8 +15,10 @@
 //!   flight; rectangles and values are read in flight after. Every call
 //!   carries a 200 ms deadline: a stopped application leaves a partial tree.
 //! - Under Wayland no toolkit gives screen coordinates (audit 5.2): an
-//!   element's screen rectangle is the window's frame origin plus its
-//!   `WINDOW` coordinates (A32).
+//!   element's screen rectangle is the window's origin plus its `WINDOW`
+//!   coordinates (A32). GTK 4 counts them from the frame, Chromium from
+//!   its buffer, client-side shadow included: the origin is the buffer's
+//!   when the root's extents have the buffer's size (`fromBuffer`).
 //! - The text of a password field (role 40) is never read, not even its
 //!   length, and its `Peek` action is never called (FR-09, FR-60).
 
@@ -77,9 +79,42 @@ pub const Win = struct {
     pid: u32,
     title: []const u8,
     frame: Rect,
+    /// The client's whole surface, client-side shadow included; the
+    /// frame when the compositor gives none.
+    buffer: ?Rect = null,
     a11y_name: []const u8 = "",
     a11y_path: []const u8 = "",
+
+    pub fn place(w: Win) Place {
+        return .{ .frame = w.frame, .buffer = w.buffer orelse w.frame };
+    }
 };
+
+/// Where a window lies: its frame, and its buffer, which a client that
+/// draws its own decorations extends by its shadow.
+pub const Place = struct {
+    frame: Rect,
+    buffer: Rect,
+
+    pub fn of(frame: Rect) Place {
+        return .{ .frame = frame, .buffer = frame };
+    }
+};
+
+/// Whether a window's `WINDOW` coordinates start at its buffer rather than
+/// its frame: its root's extents have the buffer's size, not the frame's.
+/// Chromium counts its client-side shadow (12 by 10 px on GNOME at scale
+/// 1.5: the eval canary's masks sat that far off its fields); GTK 4 does
+/// not (A32).
+fn fromBuffer(root: Rect, p: Place) bool {
+    const near = struct {
+        fn f(a: i32, b: i32) bool {
+            return @abs(a - b) <= 2;
+        }
+    }.f;
+    if (near(p.frame.w, p.buffer.w) and near(p.frame.h, p.buffer.h)) return false;
+    return near(root.w, p.buffer.w) and near(root.h, p.buffer.h);
+}
 
 /// Logical stage rectangles to the core's physical pixels.
 pub const Space = struct {
@@ -104,7 +139,15 @@ pub const Link = union(enum) {
     failed: []const u8,
 };
 
-const App = struct { hash: u64 = 0, toolkit: refs.Toolkit = .other, no_cache: bool = false, pid: u32 = 0 };
+const App = struct {
+    hash: u64 = 0,
+    toolkit: refs.Toolkit = .other,
+    no_cache: bool = false,
+    pid: u32 = 0,
+    /// Its `WINDOW` coordinates start at the buffer (`fromBuffer`), as
+    /// the last read of one of its windows found.
+    from_buffer: bool = false,
+};
 const max_apps = 64;
 
 pub const Access = struct {
@@ -181,6 +224,11 @@ pub const Access = struct {
     }
 
     /// The toolkit of the application `name`, read once.
+    /// The logical origin of the `WINDOW` coordinates of `name`'s elements.
+    fn originOf(self: *Access, name: []const u8, p: Place) Rect {
+        return if (self.appOf(name).from_buffer) p.buffer else p.frame;
+    }
+
     fn toolkit(self: *Access, arena: Allocator, name: []const u8) refs.Toolkit {
         const a = self.appOf(name);
         if (a.pid != 0) return a.toolkit;
@@ -314,9 +362,9 @@ pub const Access = struct {
         return true;
     }
 
-    /// Reads the tree under `root`, `origin` the window frame's logical
-    /// origin, through `space` (US-086). `pid` owns `root.name`.
-    pub fn read(self: *Access, arena: Allocator, root: Ref, pid: u32, origin: Rect, space: Space, o: Options) dbus.Error!Tree {
+    /// Reads the tree under `root`, in the window at `place`, through
+    /// `space` (US-086). `pid` owns `root.name`.
+    pub fn read(self: *Access, arena: Allocator, root: Ref, pid: u32, place: Place, space: Space, o: Options) dbus.Error!Tree {
         const tk = self.toolkit(arena, root.name);
         var nodes: std.ArrayList(Node) = .empty;
         try nodes.append(arena, .{ .ref = root, .parent = -1, .depth = 0 });
@@ -339,8 +387,8 @@ pub const Access = struct {
                 partial = true;
             },
         }
-        if (try self.details(arena, nodes.items, o.values, stalled)) partial = true;
-        var tree = try self.emit(arena, nodes.items, pid, tk, origin, space, o, partial);
+        if (try self.details(arena, nodes.items, o.values, o.window != null, stalled)) partial = true;
+        var tree = try self.emit(arena, nodes.items, pid, tk, place, space, o, partial);
         tree.truncated = truncated;
         return tree;
     }
@@ -516,7 +564,9 @@ pub const Access = struct {
 
     /// Rectangles, ranges and field texts, in flight; whether a deadline
     /// passed first.
-    fn details(self: *Access, arena: Allocator, nodes: []Node, values: bool, stalled: bool) dbus.Error!bool {
+    /// `frame`: the root is a window's frame, whose extents tell where its
+    /// application counts from (`fromBuffer`), whatever its interfaces read.
+    fn details(self: *Access, arena: Allocator, nodes: []Node, values: bool, frame: bool, stalled: bool) dbus.Error!bool {
         var b: dbus.Batch = .init(&self.bus, arena);
         // Parents come before their children: a part of a password field
         // (GTK's inner text) is a secret too.
@@ -528,7 +578,7 @@ pub const Access = struct {
             // A node that is not showing is off-screen whatever its
             // rectangle: it takes its parent's (Chromium's toolbar keeps
             // dozens of hidden menu items).
-            if (n.ifs.component and (n.states.has(.showing) or n.secret())) n.c_ext = try b.add(n.ref.name, n.ref.path, component.GetExtents, .{coord_window});
+            if ((n.ifs.component and (n.states.has(.showing) or n.secret())) or (frame and n == &nodes[0])) n.c_ext = try b.add(n.ref.name, n.ref.path, component.GetExtents, .{coord_window});
             if (n.ifs.value and (n.ranged() or n.role == roles.scroll_bar)) {
                 n.c_val = try b.addGet(n.ref.name, n.ref.path, value_iface.CurrentValue);
                 n.c_min = try b.addGet(n.ref.name, n.ref.path, value_iface.MinimumValue);
@@ -554,7 +604,7 @@ pub const Access = struct {
 
     /// The elements in pre-order, each key recorded with what an action
     /// needs to find it again.
-    fn emit(self: *Access, arena: Allocator, nodes: []Node, pid: u32, tk: refs.Toolkit, origin: Rect, space: Space, o: Options, partial: bool) dbus.Error!Tree {
+    fn emit(self: *Access, arena: Allocator, nodes: []Node, pid: u32, tk: refs.Toolkit, place: Place, space: Space, o: Options, partial: bool) dbus.Error!Tree {
         const n = nodes.len;
         // Children lists in order: nodes come parent first, siblings in order.
         const first = try arena.alloc(i32, n);
@@ -591,7 +641,12 @@ pub const Access = struct {
         var unknown: usize = 0;
         const Frame = struct { i: usize, clip: ?Rect, clip_key: u64, combo: u64 = 0, depth: u16 };
         var stack: std.ArrayList(Frame) = .empty;
-        const whole = space.rect(origin);
+        // A window's frame tells where its application counts from.
+        if (o.window != null) if (nodes[0].ext) |e| {
+            self.appOf(nodes[0].ref.name).from_buffer = fromBuffer(e, place);
+        };
+        const origin = self.originOf(nodes[0].ref.name, place);
+        const whole = space.rect(place.frame);
         // A subtree read again keeps its root's place in the whole tree: its
         // parent, index, clipping ancestor and combo box.
         const above = self.table.info(keys[0]);
@@ -690,9 +745,10 @@ pub const Access = struct {
 
     /// One element as it is now, in one round trip and one more for its
     /// action names (US-087).
-    pub fn live(self: *Access, arena: Allocator, key: u64, frame: Rect, space: Space, what: uitree.LiveRead) uitree.LiveResult {
+    pub fn live(self: *Access, arena: Allocator, key: u64, place: Place, space: Space, what: uitree.LiveRead) uitree.LiveResult {
         const f = self.find(arena, key) orelse return .gone;
         const r = f.ref;
+        const frame = self.originOf(r.name, place);
         const info = f.info;
         var b: dbus.Batch = .init(&self.bus, arena);
         const st = b.add(r.name, r.path, accessible.GetState, .{}) catch return .{ .failed = "oom" };
@@ -728,7 +784,7 @@ pub const Access = struct {
         const words = (b.get(st, struct { []const u32 }) orelse return .gone)[0];
         const s = roles.States.of(words);
         if (s.has(.defunct)) return .gone;
-        var l: uitree.Live = .{ .rect = frame };
+        var l: uitree.Live = .{ .rect = place.frame };
         l.enabled = s.has(.sensitive) or s.has(.enabled);
         l.password = info.role == roles.password_text;
         l.read_only = s.has(.read_only);
@@ -980,9 +1036,9 @@ pub const Access = struct {
     /// The selectable descendants of `key` (US-053), named by their own
     /// name or their first named descendant's: a GTK 4 list row has no name
     /// of its own, its label has.
-    pub fn entries(self: *Access, arena: Allocator, key: u64, frame: Rect, space: Space) uitree.EntriesResult {
+    pub fn entries(self: *Access, arena: Allocator, key: u64, place: Place, space: Space) uitree.EntriesResult {
         const f = self.find(arena, key) orelse return .gone;
-        const t = self.read(arena, f.ref, f.info.pid, frame, space, .{ .values = false, .depth = 6 }) catch |e| return .{ .failed = dbus.describe(e) };
+        const t = self.read(arena, f.ref, f.info.pid, place, space, .{ .values = false, .depth = 6 }) catch |e| return .{ .failed = dbus.describe(e) };
         var out: std.ArrayList(uitree.Entry) = .empty;
         for (t.elements, 0..) |e, i| {
             if (i == 0 or !e.actions.select) continue;
@@ -1153,6 +1209,17 @@ const Node = struct {
     }
 };
 
+test "coordinates start at the buffer only when the root has its size" {
+    // GTK 4 (A32): the root has the frame's size, its shadow is outside.
+    const gtk: Place = .{ .frame = .{ .x = 100, .y = 80, .w = 1000, .h = 800 }, .buffer = .{ .x = 86, .y = 68, .w = 1028, .h = 830 } };
+    try std.testing.expect(!fromBuffer(.{ .x = 0, .y = 0, .w = 1000, .h = 801 }, gtk));
+    // Chromium: the root has the buffer's size, shadow included.
+    const chrome: Place = .{ .frame = .{ .x = 333, .y = 26, .w = 615, .h = 690 }, .buffer = .{ .x = 325, .y = 19, .w = 630, .h = 707 } };
+    try std.testing.expect(fromBuffer(.{ .x = 0, .y = 0, .w = 630, .h = 706 }, chrome));
+    // No shadow: frame and buffer agree, the frame it is.
+    try std.testing.expect(!fromBuffer(.{ .x = 0, .y = 0, .w = 615, .h = 690 }, Place.of(chrome.frame)));
+}
+
 test "pick finds an action name whatever its case, and only among those wanted" {
     const names = [_][]const u8{ "clipboard.copy", "Click", "peek" };
     try std.testing.expectEqual(@as(?usize, 1), pick(&names, &invoke_names));
@@ -1248,7 +1315,7 @@ test "a password field whose rectangle is unknown is counted, never its text; a 
     nodes[3].fill(roles.password_text, &.{}, "Ancien", &.{});
     // A text read by mistake would still never be shown.
     nodes[1].text = "s3cret";
-    const tree = try ax.emit(a, &nodes, 42, .gtk, .{ .x = 100, .y = 50, .w = 400, .h = 300 }, .{}, .{}, false);
+    const tree = try ax.emit(a, &nodes, 42, .gtk, .of(.{ .x = 100, .y = 50, .w = 400, .h = 300 }), .{}, .{}, false);
     try std.testing.expectEqual(@as(usize, 1), tree.secrets.len);
     try std.testing.expectEqual(Rect{ .x = 110, .y = 70, .w = 100, .h = 24 }, tree.secrets[0]);
     try std.testing.expectEqual(@as(usize, 1), tree.secret_unknown);
@@ -1327,7 +1394,7 @@ const ChainApp = struct {
         }
         const a = arena.allocator();
         const name = try a.dupe(u8, service.uniqueName());
-        const tree = try ax.read(a, .{ .name = name, .path = "/n/0" }, @intCast(std.os.linux.getpid()), .{ .x = 0, .y = 0, .w = 400, .h = 300 }, .{}, .{ .values = true });
+        const tree = try ax.read(a, .{ .name = name, .path = "/n/0" }, @intCast(std.os.linux.getpid()), .of(.{ .x = 0, .y = 0, .w = 400, .h = 300 }), .{}, .{ .values = true });
         return .{ .tree = tree, .texts = app.texts.load(.monotonic), .arena = arena };
     }
 };
