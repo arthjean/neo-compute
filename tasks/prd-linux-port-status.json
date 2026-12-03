@@ -105,10 +105,10 @@
     {
       "id": "EP-031",
       "title": "Évals Linux",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "stories_total": 4,
-      "stories_done": 0
+      "stories_done": 4
     },
     {
       "id": "EP-032",
@@ -971,7 +971,7 @@
       "id": "US-116",
       "title": "Harnais d'évals Linux",
       "epic": "EP-031",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "size": "L",
       "blocked_by": [
@@ -980,14 +980,14 @@
         "US-090"
       ],
       "started_at": "2026-12-02",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03"
     },
     {
       "id": "US-117",
       "title": "Tâches Linux de la suite existing",
       "epic": "EP-031",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
@@ -999,14 +999,14 @@
         "US-124"
       ],
       "started_at": "2026-12-02",
-      "completed_at": null,
-      "reviewed_at": null
+      "completed_at": "2026-12-03",
+      "reviewed_at": "2026-12-03"
     },
     {
       "id": "US-123",
       "title": "Tâches Linux des suites parity et background",
       "epic": "EP-031",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "size": "M",
       "blocked_by": [
@@ -1017,13 +1017,13 @@
       ],
       "started_at": "2026-12-02",
       "completed_at": "2026-12-03",
-      "reviewed_at": null
+      "reviewed_at": "2026-12-03"
     },
     {
       "id": "US-118",
       "title": "Campagne Linux",
       "epic": "EP-031",
-      "status": "IN_REVIEW",
+      "status": "DONE",
       "priority": "P1",
       "size": "S",
       "blocked_by": [
@@ -1035,7 +1035,7 @@
       ],
       "started_at": "2026-12-02",
       "completed_at": "2026-12-03",
-      "reviewed_at": null
+      "reviewed_at": "2026-12-03"
     },
     {
       "id": "US-119",
