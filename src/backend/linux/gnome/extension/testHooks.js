@@ -184,7 +184,28 @@ export class TestHooks {
         this._extension.serveTrusted(invocation, () => {
             const w = global.display.focus_window;
             const [x, y] = global.get_pointer();
-            return new GLib.Variant('(tiiuus)', [w ? w.get_id() : 0, x, y, this._clipboard, this._foreign, this._foreignName]);
+            const [, , changes] = this._extension.keptStats();
+            return new GLib.Variant('(tiiuusu)', [w ? w.get_id() : 0, x, y, this._clipboard, this._foreign, this._foreignName, changes]);
+        });
+    }
+
+    KeptWindowAsync([id], invocation) {
+        this._extension.serveTrusted(invocation, () => {
+            const w = this._extension._find(id);
+            if (!w)
+                throw new Error('no such window');
+            const actor = w.get_compositor_private();
+            const focus = global.display.focus_window;
+            let below = false;
+            if (focus && focus !== w) {
+                const s = global.display.sort_windows_by_stacking([w, focus]);
+                below = s[s.length - 1] === focus;
+            }
+            const [kept, minimizedKept] = this._extension.keptStats();
+            return new GLib.Variant('(bbuddbuu)', [
+                w.located_on_workspace(global.workspace_manager.get_active_workspace()),
+                w.minimized, actor?.opacity ?? 0, actor?.scale_x ?? 0, actor?.scale_y ?? 0, below, kept, minimizedKept,
+            ]);
         });
     }
 

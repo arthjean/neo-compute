@@ -175,6 +175,12 @@ pub fn activate(a: Allocator, p: Peer, id: u64) dbus.Error!bool {
     return (try p.c.callTyped(a, p.dest, object_path, shell1.Activate, .{id}, struct { bool }, timeout_ms))[0];
 }
 
+/// For `ms`, a window of `pid` or of a descendant that maps takes no focus
+/// (US-123); `ms` 0 ends it.
+pub fn keepBehind(a: Allocator, p: Peer, pid: u32, ms: u32) dbus.Error!void {
+    _ = try p.c.callTyped(a, p.dest, object_path, shell1.KeepBehind, .{ pid, ms }, struct {}, timeout_ms);
+}
+
 pub fn place(a: Allocator, p: Peer, id: u64, frame: Box) dbus.Error!?Box {
     const r = try p.c.callTyped(a, p.dest, object_path, shell1.Place, .{ id, frame }, struct { bool, Box }, timeout_ms);
     return if (r[0]) r[1] else null;

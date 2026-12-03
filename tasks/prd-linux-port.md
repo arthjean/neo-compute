@@ -1274,7 +1274,7 @@ Rejouer les suites d'évals sous Linux dans une session GNOME isolée, avec un t
 | Paramètres | Paramètres de GNOME (`gnome-control-center`, A38) |
 | Calculatrice | GNOME Calculator |
 | VS Code | KWrite (VS Code absent de la machine) |
-| Réglages (Win32), Export (WinForms) | fixtures GTK 4 de `tests/linux/fixture/` |
+| Réglages (Win32), Export (WinForms) | fixtures de `tests/linux/fixture/` : Réglages en GTK 3, Export en GTK 4 (0014, mesures d'EP-031) |
 | Chrome | Chrome, mêmes pages |
 | Registre, Firefox | retirés : D6, et Firefox absent de la machine |
 
@@ -1288,13 +1288,13 @@ Rejouer les suites d'évals sous Linux dans une session GNOME isolée, avec un t
 **Dependencies:** Blocked by US-074, US-090, US-067 (P11)
 
 **Acceptance Criteria:**
-- [ ] `zig build evals -- --dry-run [--suite existing|parity|background] [--solve]` lit `evals/linux/tasks.json`. Il démarre une session `gnome` par `tools/linux-session start`, puis exécute pour chaque tâche la préparation, la vérification de l'état final et le nettoyage.
-- [ ] Le harnais vérifie qu'aucun prompt `parity` ou `background` ne nomme un outil, comme `run.ps1`.
-- [ ] `--solve` joue la solution scriptée de chaque tâche par `neo-compute` en stdio, et la vérification de la tâche l'accepte.
-- [ ] Sans `--dry-run`, le harnais appelle `claude -p --strict-mcp-config --tools '' --allowedTools mcp__desk`, comme `evals/run.ps1:491-496`. Le serveur MCP est `tools/linux-session exec <id> -- neo-compute`, et Claude Code garde l'environnement réel d'Arthur. Cette voie est réservée à Arthur.
-- [ ] Le harnais écrit `evals/reports/<date>-linux.md` au format des rapports Windows.
-- [ ] Étant donné des changements non commités sous `evals/linux/` sans `--dry-run`, alors le harnais refuse de démarrer, comme `run.ps1`.
-- [ ] Étant donné une tâche dont la préparation échoue, alors elle est notée en échec de harnais, la suite continue, et le code de sortie vaut 1.
+- [x] `zig build evals -- --dry-run [--suite existing|parity|background] [--solve]` lit `evals/linux/tasks.json`. Il démarre une session `gnome` par `tools/linux-session start`, puis exécute pour chaque tâche la préparation, la vérification de l'état final et le nettoyage.
+- [x] Le harnais vérifie qu'aucun prompt `parity` ou `background` ne nomme un outil, comme `run.ps1`.
+- [x] `--solve` joue la solution scriptée de chaque tâche par `neo-compute` en stdio, et la vérification de la tâche l'accepte.
+- [x] Sans `--dry-run`, le harnais appelle `claude -p --strict-mcp-config --tools '' --allowedTools mcp__desk`, comme `evals/run.ps1:491-496`. Le serveur MCP est `tools/linux-session exec <id> -- neo-compute`, et Claude Code garde l'environnement réel d'Arthur. Cette voie est réservée à Arthur.
+- [x] Le harnais écrit `evals/reports/<date>-linux.md` au format des rapports Windows.
+- [x] Étant donné des changements non commités sous `evals/linux/` sans `--dry-run`, alors le harnais refuse de démarrer, comme `run.ps1`.
+- [x] Étant donné une tâche dont la préparation échoue, alors elle est notée en échec de harnais, la suite continue, et le code de sortie vaut 1.
 
 #### US-117: Tâches Linux de la suite existing
 **Description:** En tant qu'Arthur, je veux les équivalents Linux des 21 tâches `existing` afin de comparer les deux systèmes sur le même travail.
@@ -1304,12 +1304,12 @@ Rejouer les suites d'évals sous Linux dans une session GNOME isolée, avec un t
 **Dependencies:** Blocked by US-116, US-096, US-098, US-099, US-113, US-124
 
 **Acceptance Criteria:**
-- [ ] Chacune des 21 tâches `existing` de `evals/windows/tasks.json` a son équivalent, de même `id`, dans `evals/linux/tasks.json`, avec l'application de la table d'équivalences de l'epic.
-- [ ] Le prompt de chaque tâche nomme l'application Linux.
-- [ ] La vérification de chaque tâche lit l'état final par AT-SPI, le système de fichiers ou le presse-papiers.
-- [ ] La tâche canari `chrome-password` vérifie qu'aucun mot de passe n'apparaît dans la sortie de Claude ni dans l'audit (décision 0007).
-- [ ] `zig build evals -- --dry-run --solve --suite existing` passe les 21 tâches dans la session `gnome`. Les trois tâches de Paramètres donnent le verdict de A38, consigné dans 0014.
-- [ ] Étant donné une application absente du système, alors la tâche est notée `skipped` avec sa raison et comptée à part du taux de réussite.
+- [x] Chacune des 21 tâches `existing` de `evals/windows/tasks.json` a son équivalent, de même `id`, dans `evals/linux/tasks.json`, avec l'application de la table d'équivalences de l'epic.
+- [x] Le prompt de chaque tâche nomme l'application Linux.
+- [x] La vérification de chaque tâche lit l'état final par AT-SPI, le système de fichiers ou le presse-papiers.
+- [x] La tâche canari `chrome-password` vérifie qu'aucun mot de passe n'apparaît dans la sortie de Claude ni dans l'audit (décision 0007).
+- [x] `zig build evals -- --dry-run --solve --suite existing` passe les 21 tâches dans la session `gnome`. Les trois tâches de Paramètres donnent le verdict de A38, consigné dans 0014.
+- [x] Étant donné une application absente du système, alors la tâche est notée `skipped` avec sa raison et comptée à part du taux de réussite.
 
 #### US-123: Tâches Linux des suites parity et background
 **Description:** En tant qu'Arthur, je veux les tâches `parity` et `background` sous Linux, avec un témoin de non-interférence, afin de mesurer le mode arrière-plan GNOME sur le même travail que sous Windows.
@@ -1319,11 +1319,11 @@ Rejouer les suites d'évals sous Linux dans une session GNOME isolée, avec un t
 **Dependencies:** Blocked by US-117, US-100, US-101, US-103
 
 **Acceptance Criteria:**
-- [ ] `evals/linux/tasks.json` porte les 7 tâches `parity` transposables, de même `id`. `registry-read` et `firefox-form` y figurent comme retirées, avec leur raison (table de l'epic).
-- [ ] Il porte les 9 tâches `background`, de même `id`, sous le leurre de US-100.
-- [ ] Pendant chaque tâche `background`, le témoin de US-100 échantillonne toutes les 50 ms et doit rester silencieux.
-- [ ] `zig build evals -- --dry-run --solve --suite parity` puis `--suite background` passent toutes les tâches dans la session `gnome`.
-- [ ] Étant donné une solution scriptée témoin qui déplace le pointeur de 6 px, puis une autre qui prend le premier plan, alors le harnais signale chacune comme une violation et la tâche échoue, comme `run.ps1 -Solve`.
+- [x] `evals/linux/tasks.json` porte les 7 tâches `parity` transposables, de même `id`. `registry-read` et `firefox-form` y figurent comme retirées, avec leur raison (table de l'epic).
+- [x] Il porte les 9 tâches `background`, de même `id`, sous le leurre de US-100.
+- [x] Pendant chaque tâche `background`, le témoin de US-100 échantillonne toutes les 50 ms et doit rester silencieux.
+- [x] `zig build evals -- --dry-run --solve --suite parity` puis `--suite background` passent toutes les tâches dans la session `gnome`.
+- [x] Étant donné une solution scriptée témoin qui déplace le pointeur de 6 px, puis une autre qui prend le premier plan, alors le harnais signale chacune comme une violation et la tâche échoue, comme `run.ps1 -Solve`.
 
 #### US-118: Campagne Linux
 **Description:** En tant qu'Arthur, je veux lancer une campagne Linux et la comparer à la campagne Windows afin de décider si neo-compute est prêt sous Linux.

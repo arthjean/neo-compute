@@ -232,6 +232,19 @@ pub const Desktop = struct {
         };
     }
 
+    /// Asks the extension to keep out of the focus the windows that the
+    /// processes of `pid` map in the next `ms` (US-123). Whether it took
+    /// the request: without it the foreground guard alone gives the focus
+    /// back.
+    pub fn keepBehind(d: *Desktop, pid: u32, ms: u32) bool {
+        const p = d.peer() orelse return false;
+        shell.keepBehind(d.reset(), p, pid, ms) catch |e| {
+            d.failed(e);
+            return false;
+        };
+        return true;
+    }
+
     pub const Set = union(enum) { ok: shell.Box, closed, failed };
 
     pub fn place(d: *Desktop, id: u64, frame: shell.Box) Set {

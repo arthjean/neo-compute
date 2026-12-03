@@ -104,6 +104,12 @@ fn readProc(arena: std.mem.Allocator, io: std.Io, pid: u32, comptime rest: []con
     return readRegular(arena, path);
 }
 
+/// The environment block of `pid` (NUL-separated), null when it is gone
+/// or belongs to another user.
+pub fn environOf(arena: std.mem.Allocator, io: std.Io, pid: u32) ?[]const u8 {
+    return readProc(arena, io, pid, "environ");
+}
+
 /// The parent of `pid` (`/proc/<pid>/stat`, the field after the command
 /// name, which may hold spaces and parentheses), null when it is gone.
 pub fn parentOf(arena: std.mem.Allocator, io: std.Io, pid: u32) ?u32 {

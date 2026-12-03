@@ -29,6 +29,20 @@
     <method name="ListWindows">
       <arg name="windows" type="a(tsssu(iiii)(iiii)iibbibbtssubu)" direction="out"/>
     </method>
+    <!--
+      Background mode (US-123, decision 0014 amendment of 2026-12-03):
+      for ms milliseconds, a window that maps for a process pid started
+      (pid itself or one of its descendants) takes no focus and settles
+      below the focused window. Mutter focuses any new window that brings
+      no activation information; the extension hides it in the Shell's map
+      handler, before Mutter's focus call, and shows it again before the
+      next redraw. A gesture of the user to one of those windows, or ms of
+      0, ends it.
+    -->
+    <method name="KeepBehind">
+      <arg name="pid" type="u" direction="in"/>
+      <arg name="ms" type="u" direction="in"/>
+    </method>
     <!-- Main.activateWindow: whether the window has the focus on return. -->
     <method name="Activate">
       <arg name="id" type="t" direction="in"/>

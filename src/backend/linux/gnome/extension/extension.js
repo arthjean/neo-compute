@@ -74,6 +74,11 @@ const KINDS = {pointer: 0, key: 1, touch: 2, tablet: 3};
 // A physical input's record ends with its device's name, cut to
 // RECORD_NAME bytes.
 const RECORD_NAME = 96;
+// The window types Mutter focuses when they map (window.c,
+// window_state_on_map): KeepBehind leaves the others alone.
+const KEEP_TYPES = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG, Meta.WindowType.MODAL_DIALOG];
+// How far up the parent chain a window's process is looked for.
+const ANCESTRY_DEPTH = 32;
 
 function record(type, kind, seq, ms, x, y, device = '') {
     let name = new TextEncoder().encode(device);
@@ -146,6 +151,17 @@ export default class NeoComputeExtension extends Extension {
         this._pendingFocus = [];
         this._focusFlush = 0;
         this._focusSignal = global.display.connect('notify::focus-window', () => this._onFocus());
+        // KeepBehind (US-123): Mutter focuses a new window that brings no
+        // activation information (window.c, intervening_user_event_occurred:
+        // "no information about window found"), so a window a background
+        // launch opens is hidden in the Shell's map handler, which runs
+        // inside meta_window_show before its focus call: Mutter then finds
+        // it not showing and does not focus it (window.c, meta_window_focus).
+        this._behind = null;
+        this._kept = 0;
+        this._minimizedKept = 0;
+        this._focusChanges = 0;
+        this._mapSignal = global.window_manager.connect('map', (_wm, actor) => this._onMap(actor));
         // Activation tokens (US-101): Mutter's startup sequences, as the
         // Shell relays them, each classified when it appears by the input
         // event that made it (a notification, the dash, the overview).
@@ -180,6 +196,8 @@ export default class NeoComputeExtension extends Extension {
         this._ungrab();
         global.display.disconnect(this._accelerator);
         global.display.disconnect(this._focusSignal);
+        global.window_manager.disconnect(this._mapSignal);
+        this._behind = null;
         this._tracker.disconnect(this._sequenceSignal);
         if (this._focusFlush)
             GLib.source_remove(this._focusFlush);
@@ -380,6 +398,13 @@ export default class NeoComputeExtension extends Extension {
             // time is focus stealing to Mutter, which then only marks it.
             Main.activateWindow(w, global.display.get_current_time_roundtrip());
             return new GLib.Variant('(b)', [await this._focused(w)]);
+        });
+    }
+
+    KeepBehindAsync([pid, ms], invocation) {
+        this._serve(invocation, () => {
+            this._behind = pid > 0 && ms > 0 ? {pid, until: GLib.get_monotonic_time() + ms * 1000} : null;
+            return new GLib.Variant('()', []);
         });
     }
 
@@ -671,6 +696,11 @@ export default class NeoComputeExtension extends Extension {
     _onFocus() {
         const w = global.display.focus_window;
         const cause = this._focusCause();
+        this._focusChanges++;
+        // The user chose a window of the launched application: its next
+        // windows are the user's to focus.
+        if (cause === 'gesture' && w && this._behind && this._descends(w.get_pid(), this._behind.pid))
+            this._behind = null;
         if (!this._channels || this._channels.size === 0)
             return;
         this._pendingFocus.push({
@@ -686,6 +716,81 @@ export default class NeoComputeExtension extends Extension {
                 return GLib.SOURCE_REMOVE;
             });
         }
+    }
+
+    // Whether process `pid` is `root` or one of its descendants, by the
+    // parent of each process in /proc (`comm`, field 2, may hold spaces
+    // and parentheses: the fields read follow its last ')').
+    _descends(pid, root) {
+        for (let p = pid, depth = 0; p > 1 && depth < ANCESTRY_DEPTH; depth++) {
+            if (p === root)
+                return true;
+            try {
+                const [, bytes] = GLib.file_get_contents(`/proc/${p}/stat`);
+                const text = new TextDecoder().decode(bytes);
+                p = parseInt(text.slice(text.lastIndexOf(')') + 2).split(' ')[1]);
+            } catch {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    // The Shell's map handler, inside meta_window_show and before its
+    // focus call (window.c): a window KeepBehind covers goes to another
+    // workspace, or is minimized when there is a single one, so that Mutter
+    // finds it not showing; it comes back before the next redraw, below the
+    // focused window. Mutter has already cleared its first showing, so it
+    // never takes the focus on its own later.
+    _onMap(actor) {
+        const hold = this._behind;
+        if (!hold)
+            return;
+        if (GLib.get_monotonic_time() > hold.until) {
+            this._behind = null;
+            return;
+        }
+        const w = actor.meta_window;
+        if (!w || !KEEP_TYPES.includes(w.get_window_type()) || w === global.display.focus_window)
+            return;
+        if (!this._descends(w.get_pid(), hold.pid))
+            return;
+        const wsm = global.workspace_manager;
+        const active = wsm.get_active_workspace();
+        let other = null;
+        if (!w.is_on_all_workspaces()) {
+            for (let i = 0; i < wsm.get_n_workspaces() && !other; i++) {
+                if (i !== active.index())
+                    other = wsm.get_workspace_by_index(i);
+            }
+        }
+        if (other)
+            w.change_workspace(other);
+        else
+            w.minimize();
+        this._kept++;
+        if (!other)
+            this._minimizedKept++;
+        let gone = false;
+        const unmanaged = w.connect('unmanaged', () => {
+            gone = true;
+        });
+        global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            if (gone)
+                return GLib.SOURCE_REMOVE;
+            w.disconnect(unmanaged);
+            if (other)
+                w.change_workspace(active);
+            else
+                w.unminimize();
+            w.lower();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Used by testHooks.js.
+    keptStats() {
+        return [this._kept, this._minimizedKept, this._focusChanges];
     }
 
     _flushFocus() {

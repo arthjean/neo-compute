@@ -381,8 +381,10 @@ pub const Access = struct {
             const n = nodes.items[at];
             const item = if (at == 0) items[r] else items[n.item];
             const kids = if (by_parent.get(n.ref.path)) |l| l.items else &.{};
-            // A child the cache does not hold: the cache is incomplete.
-            if (kids.len != @as(usize, @intCast(@max(item.count, 0)))) return .absent;
+            // A child the cache does not hold: the cache is incomplete. A
+            // count of -1 is at-spi2-atk's for an element that manages its
+            // descendants (a GTK 3 list): none of them is cached.
+            if (item.count < 0 or kids.len != @as(usize, @intCast(item.count))) return .absent;
             const sorted = arena.dupe(usize, kids) catch return .absent;
             std.mem.sort(usize, sorted, items, struct {
                 fn lt(all: []const CacheItem, x: usize, y: usize) bool {
@@ -736,7 +738,14 @@ pub const Access = struct {
         // A GTK 4 DropDown's list takes SelectChild and marks the row
         // without selecting it in the DropDown (audit 5.2): the row is
         // selected when the DropDown shows its label.
-        if (l.selected != null and info.combo != 0 and info.toolkit == .gtk) if (self.table.get(arena, info.combo)) |combo| {
+        if (l.selected != null and info.combo != 0 and info.toolkit == .gtk) if (self.table.get(arena, info.combo)) |combo| blk_combo: {
+            // A GTK 3 combo box selects its items itself: its menu's
+            // selection is only the highlighted item.
+            if (combo.info.ifs.selection and info.index >= 0) {
+                const got = self.bus.callTyped(arena, combo.ref.name, combo.ref.path, selection.IsChildSelected, .{info.index}, struct { bool }, call_ms) catch null;
+                l.selected = got != null and got.?[0];
+                break :blk_combo;
+            }
             const shown = self.shownLabel(arena, combo.ref);
             const mine = self.firstLabel(arena, r, 4);
             l.selected = shown != null and mine != null and std.mem.eql(u8, shown.?, mine.?);
@@ -864,6 +873,12 @@ pub const Access = struct {
                 return .unsupported;
             },
             .select => {
+                // A GTK 3 combo box takes the item's index in its own
+                // Selection; its menu's SelectChild only highlights the item.
+                if (info.combo != 0 and info.index >= 0) if (self.table.get(arena, info.combo)) |combo| if (combo.info.ifs.selection) {
+                    _ = self.bus.callTyped(arena, combo.ref.name, combo.ref.path, selection.SelectChild, .{info.index}, struct { bool }, act_ms) catch |e| return opError(&self.bus, e);
+                    return .ok;
+                };
                 const parent = self.table.get(arena, info.parent) orelse return .unsupported;
                 if (parent.info.ifs.selection and info.index >= 0) {
                     const ok = self.bus.callTyped(arena, parent.ref.name, parent.ref.path, selection.SelectChild, .{info.index}, struct { bool }, act_ms) catch |e| return opError(&self.bus, e);

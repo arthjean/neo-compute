@@ -34,6 +34,7 @@ const usage =
     \\          --start-timeout-ms <n>    délai de démarrage (défaut : 30000)
     \\          --test-compositor <cmd>   tests du lanceur : remplace la commande du compositeur
     \\          --vm-agent <binaire>      kde-vm : l'agent lancé dans la VM (zig build session le passe)
+    \\          --lang <locale>           LANG de la session (défaut : C.UTF-8 ; les évals : fr_FR.UTF-8)
     \\
 ;
 
@@ -102,6 +103,8 @@ pub fn main(init: std.process.Init) !u8 {
             opts.server = v;
         } else if (std.mem.eql(u8, flag, "--vm-agent")) {
             opts.vm_agent = v;
+        } else if (std.mem.eql(u8, flag, "--lang")) {
+            opts.session.lang = v;
         } else if (std.mem.eql(u8, flag, "--log-dir")) {
             opts.session.log_root = v;
         } else if (std.mem.eql(u8, flag, "--runtime-parent")) {
@@ -191,6 +194,7 @@ fn rawOptions(a: std.mem.Allocator, o: Opts) ![]const []const u8 {
     try l.appendSlice(a, &.{ "--log-dir", o.session.log_root, "--start-timeout-ms", try std.fmt.allocPrint(a, "{d}", .{o.session.start_timeout_ms}) });
     if (o.server) |s| try l.appendSlice(a, &.{ "--server", s });
     if (o.session.runtime_parent) |r| try l.appendSlice(a, &.{ "--runtime-parent", r });
+    if (!std.mem.eql(u8, o.session.lang, "C.UTF-8")) try l.appendSlice(a, &.{ "--lang", o.session.lang });
     if (o.session.test_compositor) |c| try l.appendSlice(a, &.{ "--test-compositor", try std.mem.join(a, " ", c) });
     return l.items;
 }

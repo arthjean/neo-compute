@@ -163,13 +163,13 @@
             .source = "neocompute",
             .file = "org.neocompute.Shell1.xml",
             .interface = "org.neocompute.Shell1",
-            .members = .{ "Version", "ListWindows", "Activate", "Place", "SetState", "Close", "Pointer", "Monitors", "InputStats", "ResetInputStats", "InputState", "Devices", "OpenInputChannel", "SetRearm", "SetIndicator", "TextInput", "CommitText", "ForwardKey" },
+            .members = .{ "Version", "ListWindows", "Activate", "Place", "SetState", "Close", "Pointer", "Monitors", "InputStats", "ResetInputStats", "InputState", "Devices", "OpenInputChannel", "SetRearm", "SetIndicator", "TextInput", "CommitText", "ForwardKey", "KeepBehind" },
         },
         .{
             .source = "neocompute",
             .file = "org.neocompute.Shell1.Test.xml",
             .interface = "org.neocompute.Shell1.Test",
-            .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts", "CaptureScreen", "CaptureWindow", "GetDataReaches", "WatchDamage", "DamageCount", "SharingIndicator", "StopSharing", "SimulateRearmHeld", "RearmRepeats", "SimulateGesture", "Witness", "WitnessMark", "TraceTokens", "TokenTrace", "Notification", "SimulatePhysicalDevice" },
+            .members = .{ "SimulatePhysical", "SimulateMotion", "SimulateRearm", "RearmStats", "Indicator", "CountEvents", "EventCounts", "CaptureScreen", "CaptureWindow", "GetDataReaches", "WatchDamage", "DamageCount", "SharingIndicator", "StopSharing", "SimulateRearmHeld", "RearmRepeats", "SimulateGesture", "Witness", "WitnessMark", "TraceTokens", "TokenTrace", "Notification", "SimulatePhysicalDevice", "KeptWindow" },
         },
         // EP-028 (US-112, A47): the lock hint of the server's logind
         // session under wlroots; SetLockedHint is the selftest's.

@@ -227,7 +227,7 @@ fn probe(gpa: Allocator, io: std.Io, map: *const Environ.Map, out: *std.Io.Write
         for (0..10) |_| {
             try inj.moveTo(@floatFromInt(cx), @floatFromInt(cy));
             p.sleep(50);
-            const w = try p.bus.callTyped(p.a, p.peer.dest, shell.object_path, test1.Witness, .{}, struct { u64, i32, i32, u32, u32, []const u8 }, 1000);
+            const w = try p.bus.callTyped(p.a, p.peer.dest, shell.object_path, test1.Witness, .{}, struct { u64, i32, i32, u32, u32, []const u8, u32 }, 1000);
             at = .{ w[1], w[2] };
             if (@abs(at[0] - cx) <= 2 and @abs(at[1] - cy) <= 2) break;
         }

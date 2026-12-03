@@ -713,3 +713,59 @@ Deux mesures `--write-baseline` de 5 passes chacune, à faible charge ; la réf�
 | `bg-capture` (2560x1440 recouverte) | 14,9 | 16,6 | 60 |
 
 - `transport` et `diff` : leurs références de US-073, mesurées hors session, sont remplacées par celles des mêmes 10 passes en session (`transport` p50 44 µs, p95 55 µs ; `diff` p50 14 µs, p95 19 µs), décision d'Arthur du 2026-12-02. Dans la session, le p95 de `transport` dépassait souvent la limite de bruit des anciennes (48 à 58 µs pour 47,3 µs), et une copie de `HEAD` en séries alternées faisait de même (p95 de 45 à 67 µs, contre 46 à 77 µs pour ce code) : ce n'était pas une régression du code, mais les conditions du gate, qui tourne désormais dans la session.
+
+## Mesures d'EP-031 (2026-12-02)
+
+### Harnais (US-116)
+
+- `zig build evals` construit le harnais (`tools/evals/`) et le serveur ReleaseFast, puis démarre une session `gnome` du lanceur en français (`--lang fr_FR.UTF-8` : les noms lus par AT-SPI sont ceux des prompts). Un agent dans la session, `neo-compute eval-agent`, installe l'extension, redémarre le Shell, ouvre et ferme les applications, tient le leurre et le témoin de US-100 (`bg_witness.zig`, extrait de `selftest_background.zig`) et lit l'état final. Le serveur sous test passe par `linux-session exec`, avec la politique `evals/linux/policy.json` (`full` pour les applications des tâches) et son propre `XDG_STATE_HOME`, dont le harnais lit le journal d'audit.
+- Une saisie de préparation (la modification non enregistrée de `bg-notepad-save`) passe par un second serveur du harnais en mode a11y, avant le leurre, comme `Send-Keys` de `lib.ps1` sous Windows. Le kill switch de ce serveur ne s'arme qu'à sa première entrée : il refuse « Entrée réelle indisponible » quelques centaines de millisecondes après son départ.
+
+### A38 : validée (US-117)
+
+- Les Paramètres de GNOME tournent dans gnome-shell sans écran : `settings-about`, `settings-display` et `settings-mouse-search` passent avec leur solution scriptée. La page affichée se lit au groupe de profondeur 1 dont le nom n'est pas « Paramètres ». Pendant le chargement d'une page, `ui_tree` répond `{partial: timeout}` : la vérification relit pendant 8 s.
+- Les noms des Paramètres portent des tirets conditionnels (U+00AD) : une vérification les retire avant de comparer.
+- Les Paramètres rouvrent sur la dernière page affichée (clé `org.gnome.Settings last-panel`) : après `settings-about`, `settings-display` partait de Système, et une répétition trouvait l'état final déjà atteint. La préparation remet la clé à sa valeur par défaut.
+- Les Paramètres reconstruisent leur liste pendant le chargement d'une page et ignorent parfois une activation : une fois sur quatre l'identifiant trouvé avait disparu à l'action, une autre fois Système restait affiché. Les solutions activent une entrée jusqu'à trois fois, en relisant la page après chacune : 12 exécutions sur 12.
+- Le champ de recherche des Paramètres perd les touches tapées après la première tant que le panneau de résultats se construit : la solution tape une lettre, puis écrit le reste par `set_value`.
+
+### Constats sur le produit
+
+- `ui_act select` sur un `<select>` fermé de Chrome répond « contredit » et la valeur ne change pas (Chromium n'expose pas ses options fermées). La solution de `chrome-form` donne le focus à la liste puis tape l'entrée, en mode a11y.
+- Liste déroulante GTK 4 (`GtkDropDown`) : aucune interface AT-SPI ne sélectionne une de ses entrées. La liste déroulante n'a pas d'interface Selection, et le `SelectChild` de sa liste ouverte marque la ligne sans la sélectionner (audit 5.2). La fixture des tâches d'arrière-plan (`eval_fixture.py --role panel`) est donc en GTK 3, boîte à outils ancienne comme le Win32 du panneau Windows. Sa liste déroulante porte Selection : `select` sur une entrée d'une liste déroulante qui porte Selection appelle désormais `SelectChild` sur la liste déroulante elle-même, avec l'index de l'entrée, et relit `IsChildSelected` (le `SelectChild` de son menu ne fait que surligner). Verdict « vérifié » sous le leurre.
+- at-spi2-atk donne `ChildCount` -1 à un élément qui gère ses descendants (une liste GTK 3) et ne met aucun de ses enfants dans `Cache.GetItems` : la lecture par le cache prenait la liste pour une feuille, et `select` avec `value` n'y trouvait aucune entrée. Un compte négatif rend le cache incomplet : la lecture passe niveau par niveau.
+- GTK 3 donne `(-2147483648, -2147483648)` comme position d'une ligne de liste non affichée. La mise en vue de `ui_act` additionnait position et taille en `i32` et paniquait (dépassement d'entier en Debug) ; elle calcule désormais en `i64` (test `toward survives extents at the limits of i32`).
+- Fenêtre recouverte, que Mutter suspend : GTK ne construit les boutons du dialogue « Enregistrer les modifications ? » de l'éditeur qu'une fois dessiné, et un interrupteur GTK ne change d'état qu'à la fin de son animation. Sans dessin, `ui_find` ne trouve pas « Enregistrer » et `check` répond « contredit ». Une capture de la fenêtre (`screenshot` avec `window`) ouvre le flux ScreenCast qui la fait dessiner : les solutions de `bg-notepad-save`, `bg-settings-toggle` et `bg-chrome-checkbox` commencent par elle, comme Chrome sous US-114.
+- Dans la session de test, GTK ne signale jamais sa fenêtre comme active, même quand elle a le focus clavier, et Wayland ne donne la sélection qu'au client qui a le focus : la fixture du canari `clipboard-canary` copie sur SIGUSR1, après que le harnais lui a donné le focus.
+- GNOME Text Editor 51 rouvre les onglets des exécutions précédentes malgré `--standalone`, qui implique `--ignore-session` : à la quatrième répétition de `bg-notepad-save`, quatre onglets `annexe.txt` précédaient `note.txt`, et la solution visait un bouton de fermeture remplacé entre-temps. L'éditeur des tâches garde son état et ses brouillons dans le dossier de l'exécution (`XDG_STATE_HOME`, `XDG_DATA_HOME`) : 6 répétitions sur 6. La solution capture la fenêtre dès la fermeture de l'onglet, avant d'attendre le dialogue que GTK ne construit qu'au dessin.
+- GNOME Text Editor : `shift+F10` n'ouvre pas le menu contextuel une exécution sur quatre environ, alors que la fenêtre a le focus et qu'une touche et un texte envoyés ensuite arrivent. La touche Menu, liée à la même action par GTK 4, l'ouvre 10 fois sur 10 : la solution de `notepad-context-menu` l'emploie. Cause non établie ; à reprendre si un agent rencontre le même échec pendant la campagne.
+- La grille de Fichiers est virtualisée : seuls les éléments visibles sont dans l'arbre, et la solution de `explorer-move` fait défiler jusqu'au fichier.
+
+### Amendement du 2026-12-03 : une fenêtre lancée en arrière-plan ne prend jamais le focus (US-123)
+
+Décision d'Arthur, le 2026-12-03 : le mode arrière-plan garde le focus de l'utilisateur intact, sans tolérance. Une fenêtre qu'`app_launch` ouvre en arrière-plan ne le prend pas, même un instant ; la garde de US-101 reste derrière, pour un cas que l'extension ne couvrirait pas, et le témoin compte alors une violation.
+
+**Constat.** Sous le leurre, la Calculatrice lancée prenait le focus, rendu par la garde. Le témoin lisait la fenêtre focalisée toutes les 50 ms, comme celui de Windows : un focus rendu en 20 ms lui échappait le plus souvent, d'où 3 violations sur 7 au lieu de presque toutes.
+
+**Code de Mutter 51.1** (archive de download.gnome.org, SHA-256 `0d311d87…eefde` ; GNOME Shell 51.1, `c1eb08d9…77d6`) :
+
+- `window.c`, `intervening_user_event_occurred` : une fenêtre sans horodatage utilisateur ni horodatage de lancement passe par « no information about window found » et prend le focus. Un dialogue reçoit l'horodatage de son parent (`window.c:1329`) : celui d'une fenêtre recouverte précède la dernière frappe de l'utilisateur, et Mutter ne le focalise pas. Une fenêtre de premier niveau lancée sans jeton n'a aucun horodatage.
+- Un jeton d'activation n'y change rien sous Wayland : la fenêtre est créée à `get_toplevel`, avant son `app_id` (`meta-wayland-xdg-shell.c:1160`), aucune séquence de démarrage ne lui est associée à sa création (`display.c:2669`), et le jeton n'est traité qu'une fois la fenêtre affichée (`meta-wayland-activation.c`, « `!window->mapped` »), après l'appel au focus. L'indice « ne pas focaliser » (horodatage 0) n'est accessible ni au client ni à l'API publique.
+- Le signal `map` du Shell est émis de façon synchrone dans `meta_window_show`, avant l'appel au focus (`window.c:2584`, puis `:2595`). `meta_window_focus` renonce pour une fenêtre non affichée (« is not showing, not focusing after all », `:5185`), et le drapeau du premier affichage est déjà effacé (`:2594`) : la fenêtre ne prend plus jamais le focus d'elle-même.
+
+**Mesure** (sonde : une extension de test et un script dans une session `gnome`, gnome-calculator lancée sans jeton 20 fois par levier, le leurre recevant F15 toutes les 250 ms ; leurre plein écran, puis fenêtre normale) :
+
+| Levier | Focus pris | Leurre inactif (son client) | F15 perdus | Focus possible ensuite |
+|---|---|---|---|---|
+| Aucun | 19/20 et 20/20 | 19 et 20 | 87 sur 167, 90 sur 153 | - |
+| Focus rendu dans le gestionnaire `notify::focus-window` du Shell | 20/20 | 20/20 | 0 | 20/20 |
+| Fenêtre minimisée dans le gestionnaire `map`, rétablie avant le rendu | 0 | 0 | 0 | 20/20 |
+| Fenêtre envoyée sur un autre bureau dans le gestionnaire `map`, rétablie avant le rendu | 0 | 0 | 0 | 20/20 |
+
+Rendre le focus dans le Shell, sans attendre le serveur, ne perd plus de touche, mais le client de l'utilisateur voit toujours son focus partir et revenir.
+
+**Mise en œuvre.** Avant que le lanceur démarre quoi que ce soit, `app_launch` en arrière-plan appelle `KeepBehind(pid du lanceur, 12 s)` de l'extension : les 10 s d'attente de la fenêtre plus le délai de la garde. Toute fenêtre normale ou dialogue d'un processus qui descend du lanceur (chaîne des parents dans `/proc`) et qui s'affiche dans ce délai passe, dans le gestionnaire `map`, sur un autre bureau, ou est minimisée s'il n'y en a qu'un. Elle revient avant le rendu sur le bureau actif, sous la fenêtre focalisée (`lower`). Un geste de l'utilisateur vers une fenêtre de ces processus met fin au délai. Le témoin compte chaque changement de focus que voit l'extension, et chaque fois que le client du leurre cesse d'être actif (`is-active` de GTK) : selftest et évals.
+
+**Résultat.** `selftest --background`, contrôle `bg-launch` : 50 lancements en arrière-plan, aucun changement de focus (compteur de l'extension, 831 échantillons) et aucun passage du leurre à l'état inactif, 0 restauration par la garde. Chaque fenêtre est gardée par l'autre bureau (0 par minimisation), puis affichée sur le bureau actif sous le leurre, avec une opacité de 255 et une échelle de 1. Lancement p50 331 ms. La suite `background` des évals, répétée 3 fois sous le témoin strict : `bg-launch` passe 3 fois sur 3.
+
+**Fragilité assumée.** Le veto repose sur l'ordre interne de `meta_window_show`. `bg-launch` le surveille à chaque montée de version de Mutter : 50 lancements, 0 changement de focus, 0 restauration par la garde, la fenêtre affichée en entier (opacité 255, échelle 1) sur le bureau actif, sous le leurre.

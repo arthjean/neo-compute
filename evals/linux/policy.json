@@ -1,0 +1,11 @@
+{
+  "apps": {
+    "gnome-text-editor": "full",
+    "nautilus": "full",
+    "gnome-calculator": "full",
+    "gnome-control-center": "full",
+    "kwrite": "full",
+    "chrome": "full",
+    "python3": "full"
+  }
+}

@@ -1832,18 +1832,32 @@ const IntoView = union(enum) {
 /// rectangle or already lies within `host`.
 fn toward(el: display.Rect, host: display.Rect) ?uitree.ScrollStep {
     if (el.w <= 0 or el.h <= 0) return null;
-    var s: uitree.ScrollStep = .{};
-    if (el.y + el.h > host.y + host.h) {
-        s.v = if (el.y - (host.y + host.h) > host.h) .large_forward else .small_forward;
-    } else if (el.y < host.y) {
-        s.v = if (host.y - (el.y + el.h) > host.h) .large_back else .small_back;
-    }
-    if (el.x + el.w > host.x + host.w) {
-        s.h = if (el.x - (host.x + host.w) > host.w) .large_forward else .small_forward;
-    } else if (el.x < host.x) {
-        s.h = if (host.x - (el.x + el.w) > host.w) .large_back else .small_back;
-    }
+    const s: uitree.ScrollStep = .{
+        .v = axisToward(el.y, el.h, host.y, host.h),
+        .h = axisToward(el.x, el.w, host.x, host.w),
+    };
     return if (s.v == .none and s.h == .none) null else s;
+}
+
+/// One axis of `toward`, in i64: a toolkit may report extents near the
+/// limits of i32, whose sums overflow (a GTK 3 list did, US-123).
+fn axisToward(pos: i32, len: i32, host_pos: i32, host_len: i32) uitree.ScrollAmount {
+    const p: i64 = pos;
+    const l: i64 = len;
+    const hp: i64 = host_pos;
+    const hl: i64 = host_len;
+    if (p + l > hp + hl) return if (p - (hp + hl) > hl) .large_forward else .small_forward;
+    if (p < hp) return if (hp - (p + l) > hl) .large_back else .small_back;
+    return .none;
+}
+
+test "toward survives extents at the limits of i32" {
+    const host: display.Rect = .{ .x = 524, .y = 225, .w = 310, .h = 101 };
+    const far: display.Rect = .{ .x = 524, .y = std.math.maxInt(i32) - 10, .w = 310, .h = 844 };
+    try std.testing.expectEqual(uitree.ScrollAmount.large_forward, toward(far, host).?.v);
+    const before: display.Rect = .{ .x = std.math.minInt(i32), .y = std.math.minInt(i32), .w = 310, .h = 16 };
+    try std.testing.expectEqual(uitree.ScrollAmount.large_back, toward(before, host).?.v);
+    try std.testing.expect(toward(.{ .x = 530, .y = 230, .w = 10, .h = 10 }, host) == null);
 }
 
 fn sameScroll(x: ?uitree.Scroll, y: ?uitree.Scroll) bool {

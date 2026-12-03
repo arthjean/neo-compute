@@ -13,10 +13,12 @@
 //! back to the user's window at once through `Activate`
 //! (`Main.activateWindow`), while the tool may still be waiting.
 //!
-//! GNOME focuses every new window (audit 4.1: 21 of 21), so a window that
-//! `app_launch` opens takes the focus; its process is not the session's
-//! target yet when the action begins, and the launch names it here
-//! (`launched`).
+//! Mutter focuses every new top-level window that brings no activation
+//! information; in background mode `app_launch` first asks the extension
+//! to keep the launched processes' windows behind (`KeepBehind`, decision
+//! 0014, amendment of 2026-12-03). A window that takes the focus anyway is
+//! the guard's: its process is not the session's target yet when the
+//! action begins, and the launch names it here (`launched`).
 
 const std = @import("std");
 const guard = @import("core").guard;

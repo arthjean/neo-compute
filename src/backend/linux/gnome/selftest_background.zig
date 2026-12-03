@@ -73,8 +73,10 @@ const names = [_][]const u8{
 const target_title = "Fixture neo-compute";
 const decoy_title = "Leurre neo-compute";
 const opened_title = "Fenêtre ouverte neo-compute";
-/// F15 (KEY_F15, evdev 185) as the decoy's log names it: XKB code 193.
-const f15_code = gnome_input.quiet_key + 8;
+const bg_witness = @import("bg_witness.zig");
+const Witness = bg_witness.Witness;
+const User = bg_witness.User;
+const f15_code = bg_witness.f15_code;
 /// Escape, evdev 1.
 const esc_code = 1 + 8;
 /// Actions of `bg-loop` (PRD, US-100).
@@ -116,277 +118,6 @@ pub fn run(gpa: Allocator, io: std.Io, env: *const Environ.Map, log: *std.Io.Wri
     controls(&r, gpa, io, env);
     return r.failed;
 }
-
-// ---------------------------------------------------------------- witness
-
-/// What the witness reads of the session through the extension.
-const Sample = struct {
-    focus: u64 = 0,
-    x: i32 = 0,
-    y: i32 = 0,
-    clipboard: u32 = 0,
-    foreign: u32 = 0,
-    device_buf: [64]u8 = undefined,
-    device_len: usize = 0,
-    at_ns: u64 = 0,
-
-    fn device(s: *const Sample) []const u8 {
-        return s.device_buf[0..s.device_len];
-    }
-
-    fn differs(s: Sample, base: Sample) ?[]const u8 {
-        if (s.focus != base.focus) return "focused window";
-        if (s.x != base.x or s.y != base.y) return "pointer";
-        if (s.clipboard != base.clipboard) return "clipboard owner";
-        if (s.foreign != base.foreign) return "injected input";
-        return null;
-    }
-
-    pub fn format(s: Sample, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.print("[focus {d}, pointer ({d}, {d}), clipboard changes {d}, injected switches {d}{s}{s}]", .{ s.focus, s.x, s.y, s.clipboard, s.foreign, if (s.device_len > 0) " last " else "", s.device() });
-    }
-};
-
-const Violation = struct { what: []const u8, before: Sample, after: Sample };
-
-/// A thread with a session bus connection of its own, sampling every
-/// 50 ms against the base `begin` took.
-const Witness = struct {
-    gpa: Allocator,
-    io: std.Io,
-    map: *const Environ.Map,
-    owner_buf: [64]u8 = undefined,
-    owner_len: usize = 0,
-    thread: ?std.Thread = null,
-    stop: std.atomic.Value(bool) = .init(false),
-    lock: std.Io.Mutex = .init,
-    want_base: bool = false,
-    base: ?Sample = null,
-    last: Sample = .{},
-    count: u64 = 0,
-    failures: u32 = 0,
-    violation: ?Violation = null,
-    /// The decoy's log, read for keys other than F15.
-    decoy: *FixtureLog,
-    decoy_from: usize = 0,
-
-    fn start(w: *Witness) !void {
-        w.thread = try std.Thread.spawn(.{}, loop, .{w});
-    }
-
-    fn deinit(w: *Witness) void {
-        w.stop.store(true, .release);
-        if (w.thread) |t| t.join();
-        w.thread = null;
-    }
-
-    fn read(a: Allocator, p: shell.Peer) ?Sample {
-        const v = p.c.callTyped(a, p.dest, shell.object_path, test1.Witness, .{}, struct { u64, i32, i32, u32, u32, []const u8 }, 1000) catch return null;
-        var s: Sample = .{ .focus = v[0], .x = v[1], .y = v[2], .clipboard = v[3], .foreign = v[4], .at_ns = sock.nowNs() };
-        s.device_len = @min(v[5].len, s.device_buf.len);
-        @memcpy(s.device_buf[0..s.device_len], v[5][0..s.device_len]);
-        return s;
-    }
-
-    fn loop(w: *Witness) void {
-        var bus = dbus.Connection.session(w.gpa, w.map, 1000) catch return;
-        defer bus.deinit();
-        var arena: std.heap.ArenaAllocator = .init(w.gpa);
-        defer arena.deinit();
-        const p: shell.Peer = .{ .c = &bus, .dest = w.owner_buf[0..w.owner_len] };
-        var next = sock.nowNs();
-        while (!w.stop.load(.acquire)) {
-            _ = arena.reset(.retain_capacity);
-            const s = read(arena.allocator(), p);
-            w.lock.lockUncancelable(w.io);
-            if (s) |got| {
-                if (w.want_base) {
-                    w.base = got;
-                    w.want_base = false;
-                } else if (w.base) |b| if (w.violation == null) if (got.differs(b)) |what| {
-                    w.violation = .{ .what = what, .before = w.last, .after = got };
-                };
-                w.last = got;
-                w.count += 1;
-            } else w.failures += 1;
-            w.lock.unlock(w.io);
-            next += 50 * std.time.ns_per_ms;
-            const now = sock.nowNs();
-            if (next > now) w.io.sleep(.fromNanoseconds(@intCast(next - now)), .awake) catch {} else next = now;
-        }
-    }
-
-    /// Takes the session's state as the base; false when no sample came.
-    fn begin(w: *Witness, a: Allocator) bool {
-        w.lock.lockUncancelable(w.io);
-        w.want_base = true;
-        w.base = null;
-        w.violation = null;
-        w.lock.unlock(w.io);
-        w.decoy_from = w.decoy.seen;
-        // The decoy's log so far: only what comes from here counts.
-        const Any = struct {
-            fn is(_: void, _: std.json.ObjectMap) bool {
-                return false;
-            }
-        };
-        _ = w.decoy.wait(a, w.io, 1, {}, Any.is);
-        w.decoy_from = w.decoy.seen;
-        const until = sock.nowNs() + 500 * std.time.ns_per_ms;
-        while (sock.nowNs() < until) {
-            w.lock.lockUncancelable(w.io);
-            const got = w.base != null;
-            w.lock.unlock(w.io);
-            if (got) return true;
-            w.io.sleep(.fromMilliseconds(5), .awake) catch {};
-        }
-        return false;
-    }
-
-    const Verdict = struct { violation: ?Violation, keys: u32, f15: u32, samples: u64, other_key: ?[]const u8 };
-
-    /// What changed since `begin`, after one more sample.
-    fn end(w: *Witness, a: Allocator) Verdict {
-        w.lock.lockUncancelable(w.io);
-        const seen = w.count;
-        w.lock.unlock(w.io);
-        const until = sock.nowNs() + 300 * std.time.ns_per_ms;
-        while (sock.nowNs() < until) {
-            w.lock.lockUncancelable(w.io);
-            const now = w.count;
-            w.lock.unlock(w.io);
-            if (now > seen + 1) break;
-            w.io.sleep(.fromMilliseconds(5), .awake) catch {};
-        }
-        w.lock.lockUncancelable(w.io);
-        const v = w.violation;
-        const samples = w.count;
-        w.base = null;
-        w.lock.unlock(w.io);
-        // Every key the decoy logged since `begin`.
-        var verdict: Verdict = .{ .violation = v, .keys = 0, .f15 = 0, .samples = samples, .other_key = null };
-        const Key = struct {
-            fn is(_: void, o: std.json.ObjectMap) bool {
-                return isEvent(o, "key");
-            }
-        };
-        while (w.decoy.wait(a, w.io, 1, {}, Key.is)) |k| {
-            const pressed = k.get("pressed") orelse continue;
-            if (pressed != .bool or !pressed.bool) continue;
-            verdict.keys += 1;
-            if (num(k.get("keycode")) == f15_code) {
-                verdict.f15 += 1;
-            } else if (verdict.other_key == null) {
-                const n = k.get("name");
-                verdict.other_key = if (n != null and n.? == .string) a.dupe(u8, n.?.string) catch "?" else "?";
-            }
-        }
-        return verdict;
-    }
-
-    /// The witness's verdict as a failure, null when none.
-    fn problem(a: Allocator, v: Verdict) ?[]const u8 {
-        if (v.violation) |x| return argsOf(a, "{s} changed: before {f}, after {f}", .{ x.what, x.before, x.after });
-        if (v.other_key) |k| return argsOf(a, "the decoy received {s}, a key other than F15", .{k});
-        return null;
-    }
-};
-
-// ---------------------------------------------------------------- the user
-
-/// The user at the decoy: a RemoteDesktop session of the selftest's own
-/// that presses F15 every 250 ms, and on request Escape, or the re-arm
-/// shortcut (pressed, or held).
-const User = struct {
-    gpa: Allocator,
-    io: std.Io,
-    map: *const Environ.Map,
-    rearm: keys.Combo,
-    thread: ?std.Thread = null,
-    stop: std.atomic.Value(bool) = .init(false),
-    ready: std.atomic.Value(bool) = .init(false),
-    failed: std.atomic.Value(bool) = .init(false),
-    presses: std.atomic.Value(u32) = .init(0),
-    /// 1 Escape, 2 the shortcut, 3 the shortcut held 1.5 s; the thread
-    /// sets it back to 0 once done.
-    request: std.atomic.Value(u8) = .init(0),
-    /// CLOCK_MONOTONIC when the shortcut's key went down.
-    chord_ns: std.atomic.Value(u64) = .init(0),
-
-    fn start(u: *User) !void {
-        u.thread = try std.Thread.spawn(.{}, loop, .{u});
-    }
-
-    fn deinit(u: *User) void {
-        u.stop.store(true, .release);
-        if (u.thread) |t| t.join();
-        u.thread = null;
-    }
-
-    fn loop(u: *User) void {
-        var bus = dbus.Connection.session(u.gpa, u.map, 1000) catch return u.failed.store(true, .release);
-        defer bus.deinit();
-        var why: []const u8 = "";
-        var inj = Injector.open(u.gpa, &bus, &why) orelse return u.failed.store(true, .release);
-        defer inj.close();
-        var lib = xkb.Lib.load(xkb.library_name) orelse return u.failed.store(true, .release);
-        defer _ = std.c.dlclose(lib.handle);
-        var arena: std.heap.ArenaAllocator = .init(u.gpa);
-        defer arena.deinit();
-        const km_text = inj.ctx.keymap() orelse return u.failed.store(true, .release);
-        const buf = arena.allocator().alloc(u8, km_text.text.len + 1) catch return u.failed.store(true, .release);
-        const km = xkb.Keymap.fromString(&lib, km_text.text, buf) orelse return u.failed.store(true, .release);
-        defer km.deinit();
-        const chord = gnome_input.resolve(km, u.rearm, km_text.group) catch return u.failed.store(true, .release);
-        // The first key of a new session is lost (audit 4.1).
-        inj.tap(gnome_input.quiet_key) catch {};
-        u.ready.store(true, .release);
-        var next = sock.nowNs();
-        while (!u.stop.load(.acquire)) {
-            switch (u.request.load(.acquire)) {
-                0 => {},
-                1 => {
-                    inj.tap(1) catch {};
-                    u.request.store(0, .release);
-                },
-                else => |req| {
-                    for (chord.mods[0..chord.mods_len]) |m| {
-                        inj.key(m, true) catch {};
-                        u.io.sleep(.fromMilliseconds(30), .awake) catch {};
-                    }
-                    u.chord_ns.store(sock.nowNs(), .release);
-                    inj.key(chord.key, true) catch {};
-                    u.io.sleep(.fromMilliseconds(if (req == 3) 1500 else 30), .awake) catch {};
-                    inj.key(chord.key, false) catch {};
-                    var i = chord.mods_len;
-                    while (i > 0) {
-                        i -= 1;
-                        inj.key(chord.mods[i], false) catch {};
-                    }
-                    u.request.store(0, .release);
-                },
-            }
-            const now = sock.nowNs();
-            if (now >= next) {
-                inj.tap(gnome_input.quiet_key) catch {};
-                _ = u.presses.fetchAdd(1, .acq_rel);
-                next = now + 250 * std.time.ns_per_ms;
-            }
-            u.io.sleep(.fromMilliseconds(5), .awake) catch {};
-        }
-    }
-
-    /// Asks for `req` and waits until it was pressed.
-    fn press(u: *User, req: u8) bool {
-        u.request.store(req, .release);
-        const until = sock.nowNs() + 5 * std.time.ns_per_s;
-        while (u.request.load(.acquire) != 0) {
-            if (sock.nowNs() > until) return false;
-            u.io.sleep(.fromMilliseconds(2), .awake) catch {};
-        }
-        return true;
-    }
-};
 
 // ---------------------------------------------------------------- shared state
 
@@ -1060,7 +791,7 @@ fn clickAt(b: *B, x: i32, y: i32) ?[]const u8 {
     for (0..10) |_| {
         inj.moveTo(@floatFromInt(x), @floatFromInt(y)) catch return "EI motion failed";
         b.sleep(50);
-        const v = b.bus.callTyped(b.a, b.peer.dest, shell.object_path, test1.Witness, .{}, struct { u64, i32, i32, u32, u32, []const u8 }, 1000) catch return "Witness failed";
+        const v = b.bus.callTyped(b.a, b.peer.dest, shell.object_path, test1.Witness, .{}, struct { u64, i32, i32, u32, u32, []const u8, u32 }, 1000) catch return "Witness failed";
         if (@abs(v[1] - x) <= 2 and @abs(v[2] - y) <= 2) {
             landed = true;
             break;
@@ -1166,19 +897,19 @@ fn launchControl(b: *B) void {
     const id = "org.neocompute.BgLaunched";
     const entry = argsOf(b.a, "[Desktop Entry]\nType=Application\nName=Fixture neo-compute arrière-plan\nExec=python3 -I \"{s}\" --role swatch --app-id {s}\nTerminal=false\n", .{ script_buf[0..script], id });
     cwd.writeFile(b.io, .{ .sub_path = std.fs.path.join(b.a, &.{ apps_dir, id ++ ".desktop" }) catch return, .data = entry }) catch |e| return b.r.fail(name, "cannot write the entry: {t}", .{e});
-    const decoy_id = b.idOf(b.decoy_h);
-    const rounds = 21;
-    var took: u32 = 0;
-    var exposed: [rounds]u64 = @splat(0);
+    const rounds = 50;
     var times: [rounds]u64 = undefined;
+    var worst_opacity: u32 = 255;
+    var minimized_kept: u32 = 0;
+    _ = b.front();
+    const kept_before = keptCount(b, b.idOf(b.decoy_h)) orelse return b.r.fail(name, "KeptWindow: no answer for the decoy", .{});
+    if (!b.witness.begin(b.a)) return b.r.fail(name, "the witness read nothing", .{});
     for (0..rounds) |i| {
-        _ = b.front();
         const t0 = sock.nowNs();
         const got = b.tool("app_launch", "{\"name\":\"Fixture neo-compute arrière-plan\",\"observe\":\"none\"}");
         times[i] = sock.nowNs() - t0;
         if (got.is_error) return b.r.fail(name, "round {d}: app_launch: {s}", .{ i, got.text });
-        const w = b.server.last_guard;
-        const focus = b.focused();
+        const guarded = b.server.last_guard;
         // The launched process, its pid in the first line.
         const pid_at = std.mem.indexOf(u8, got.text, "pid=") orelse return b.r.fail(name, "round {d}: no pid in {s}", .{ i, got.text });
         var it = std.mem.tokenizeAny(u8, got.text[pid_at + 4 ..], " \n");
@@ -1188,16 +919,30 @@ fn launchControl(b: *B) void {
             const until = sock.nowNs() + 3 * std.time.ns_per_s;
             while (b.win("Nuancier neo-compute") != null and sock.nowNs() < until) b.sleep(20);
         };
-        if (focus != decoy_id) return b.r.fail(name, "round {d}: the decoy lost the focus to the launched window: {s}", .{ i, got.text });
-        if (w.restores > 0) {
-            took += 1;
-            exposed[i] = w.exposed_ns;
-            if (w.exposed_ns >= restore_budget_ms * std.time.ns_per_ms) return b.r.fail(name, "round {d}: the launched window kept the focus {d:.1} ms, budget {d}", .{ i, gs.ms(w.exposed_ns), restore_budget_ms });
-        }
+        if (guarded.restores > 0) return b.r.fail(name, "round {d}: the launched window took the focus, the guard gave it back ({d} restorations): {s}", .{ i, guarded.restores, got.text });
+        // As the user sees it once the Shell's map animation is over.
+        b.sleep(400);
+        const w = b.win("Nuancier neo-compute") orelse return b.r.fail(name, "round {d}: no launched window", .{i});
+        const k = b.bus.callTyped(b.a, b.peer.dest, shell.object_path, test1.KeptWindow, .{w.id}, struct { bool, bool, u32, f64, f64, bool, u32, u32 }, 1000) catch |e|
+            return b.r.fail(name, "round {d}: KeptWindow: {t}", .{ i, e });
+        if (!k[0] or k[1]) return b.r.fail(name, "round {d}: the launched window is not shown on the active workspace (on it {}, minimized {})", .{ i, k[0], k[1] });
+        if (k[2] != 255 or k[3] != 1 or k[4] != 1) return b.r.fail(name, "round {d}: the launched window's actor is left mid-animation (opacity {d}, scale {d:.2} x {d:.2})", .{ i, k[2], k[3], k[4] });
+        if (!k[5]) return b.r.fail(name, "round {d}: the launched window is not below the focused one", .{i});
+        if (k[6] != kept_before + i + 1) return b.r.fail(name, "round {d}: KeepBehind kept {d} windows, {d} expected", .{ i, k[6] - kept_before, i + 1 });
+        worst_opacity = @min(worst_opacity, k[2]);
+        minimized_kept = k[7];
     }
-    std.mem.sort(u64, &exposed, {}, std.sort.asc(u64));
+    const v = b.witness.end(b.a);
+    if (Witness.problem(b.a, v)) |why| return b.r.fail(name, "{s}", .{why});
     std.mem.sort(u64, &times, {}, std.sort.asc(u64));
-    b.r.ok(name, "{d} app_launch in background mode: the new window took the focus {d} times of {d}, given back each time within {d:.1} ms at worst (budget {d}); the decoy active after each; launch p50 {d:.0} ms", .{ rounds, took, rounds, gs.ms(exposed[rounds - 1]), restore_budget_ms, gs.ms(times[rounds / 2]) });
+    b.r.ok(name, "{d} app_launch in background mode: 0 took the focus (the extension's count of focus changes and the decoy's client agree: {d} samples, decoy never inactive), 0 restorations by the guard; each window kept behind before Mutter's focus call ({d} by minimizing), then shown on the active workspace below the decoy, opacity {d}, scale 1; launch p50 {d:.0} ms", .{ rounds, v.since, minimized_kept, worst_opacity, gs.ms(times[rounds / 2]) });
+}
+
+/// How many windows KeepBehind kept since the extension's start, read
+/// through any window.
+fn keptCount(b: *B, id: u64) ?u32 {
+    const k = b.bus.callTyped(b.a, b.peer.dest, shell.object_path, test1.KeptWindow, .{id}, struct { bool, bool, u32, f64, f64, bool, u32, u32 }, 1000) catch return null;
+    return k[6];
 }
 
 // ---------------------------------------------------------------- US-103

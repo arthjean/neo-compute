@@ -299,6 +299,11 @@ pub fn build(b: *std.Build) void {
     if (os == .windows) bench_run.step.dependOn(b.getInstallStep());
     b.step("bench", "Run the benchmark scenarios (ReleaseFast)").dependOn(&bench_run.step);
 
+    // The Linux evals (US-116): the harness of tools/evals, the tasks of
+    // evals/linux, in a gnome test session of tools/linux-session, against
+    // the ReleaseFast server. `zig build evals -- --dry-run --solve`.
+    if (session_tool) |tool| if (!fake_backend) addEvals(b, tool, bench_exe, test_step, filters);
+
     // Developer-only: measures the bytes/token ratio through Claude Code
     // (`claude -p`, subscription auth). Never part of the server.
     const calibrate = b.addRunArtifact(b.addExecutable(.{
@@ -503,6 +508,16 @@ fn addPixelHash(b: *std.Build, mod: *std.Build.Module, target: std.Build.Resolve
 /// translate-c. The C code is always optimized: a Debug libjpeg is ten
 /// times slower and trips UBSan on its documented shifts.
 fn addJpeg(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget) void {
+    const lib = jpegLibrary(b, target, b.path("src/core/jpeg/neo_jpeg.c"), "jpeg");
+    mod.linkLibrary(lib);
+
+    const header = b.addTranslateC(.{ .root_source_file = b.path("src/core/jpeg/neo_jpeg.h"), .target = target, .optimize = .ReleaseFast });
+    mod.addImport("neo_jpeg", header.createModule());
+}
+
+/// libjpeg-turbo as a static library named `name`, with the shim `shim`
+/// (the server's encoder, or the eval harness's pixel counts).
+fn jpegLibrary(b: *std.Build, target: std.Build.ResolvedTarget, shim: std.Build.LazyPath, name: []const u8) *std.Build.Step.Compile {
     const upstream = b.dependency("libjpeg_turbo", .{});
     const version = "3.1.4.1";
     // The fetch strips the archive's single top-level directory, so the
@@ -536,7 +551,7 @@ fn addJpeg(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarg
     });
 
     const lib = b.addLibrary(.{
-        .name = "jpeg",
+        .name = name,
         .linkage = .static,
         .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true }),
     });
@@ -545,11 +560,8 @@ fn addJpeg(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarg
     lib.root_module.addConfigHeader(jversion);
     lib.root_module.addIncludePath(src);
     lib.root_module.addCSourceFiles(.{ .root = src, .files = jpeg_sources, .flags = &.{"-std=gnu11"} });
-    lib.root_module.addCSourceFile(.{ .file = b.path("src/core/jpeg/neo_jpeg.c"), .flags = &.{"-std=gnu11"} });
-    mod.linkLibrary(lib);
-
-    const header = b.addTranslateC(.{ .root_source_file = b.path("src/core/jpeg/neo_jpeg.h"), .target = target, .optimize = .ReleaseFast });
-    mod.addImport("neo_jpeg", header.createModule());
+    lib.root_module.addCSourceFile(.{ .file = shim, .flags = &.{"-std=gnu11"} });
+    return lib;
 }
 
 /// JPEG_SOURCES of libjpeg-turbo's CMakeLists.txt, without arithmetic coding.
@@ -770,6 +782,32 @@ const Protocols = struct {
         test_step.dependOn(&b.addRunArtifact(same).step);
     }
 };
+
+/// The eval harness (tools/evals) and its tasks (evals/linux/tasks.zig),
+/// its `evals` step, and its unit tests in `zig build test`.
+fn addEvals(b: *std.Build, session_tool: *std.Build.Step.Compile, server: *std.Build.Step.Compile, test_step: *std.Build.Step, filters: []const []const u8) void {
+    const host = b.graph.host;
+    const ctx = b.createModule(.{ .root_source_file = b.path("tools/evals/ctx.zig"), .target = host, .optimize = .Debug, .link_libc = true });
+    ctx.linkLibrary(jpegLibrary(b, host, b.path("tools/evals/jpeg_count.c"), "jpeg_count"));
+    const tasks = b.createModule(.{ .root_source_file = b.path("evals/linux/tasks.zig"), .target = host, .optimize = .Debug });
+    tasks.addImport("eval_ctx", ctx);
+    const root = b.createModule(.{ .root_source_file = b.path("tools/evals/main.zig"), .target = host, .optimize = .Debug, .link_libc = true });
+    root.addImport("eval_ctx", ctx);
+    root.addImport("eval_tasks", tasks);
+    const harness = b.addExecutable(.{ .name = "evals", .root_module = root });
+    const run = b.addRunArtifact(harness);
+    run.setCwd(b.path("."));
+    run.addArg("--session-tool");
+    run.addArtifactArg(session_tool);
+    run.addArg("--server");
+    run.addArtifactArg(server);
+    run.addPassthruArgs();
+    run.has_side_effects = true;
+    run.stdio = .inherit;
+    b.step("evals", "Run the Linux evals in a gnome test session (--dry-run [--solve] without claude -p)").dependOn(&run.step);
+    for ([_]*std.Build.Module{ root, ctx, tasks }) |m|
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = filters })).step);
+}
 
 /// tools/linux-session, built for the host and installed as
 /// zig-out/bin/linux-session (`start`, `exec <id>`, `stop <id>` for the

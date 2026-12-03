@@ -36,6 +36,9 @@ pub const Options = struct {
     start_timeout_ms: u32 = 30_000,
     /// Tests only: replaces the compositor's command line.
     test_compositor: ?[]const []const u8 = null,
+    /// The session's LANG. The evals run in French, as the Windows
+    /// campaign's desktop (US-116); the selftests and the bench keep C.
+    lang: []const u8 = "C.UTF-8",
 };
 
 const bus_header =
@@ -172,7 +175,7 @@ pub const Session = struct {
         try e.put("XDG_STATE_HOME", try s.path(&.{ s.home, ".local/state" }));
         try e.put("XDG_CACHE_HOME", try s.path(&.{ s.home, ".cache" }));
         try e.put("PATH", session_path);
-        try e.put("LANG", "C.UTF-8");
+        try e.put("LANG", s.opts.lang);
         if (real_env.get("USER")) |v| try e.put("USER", v);
         if (real_env.get("LOGNAME")) |v| try e.put("LOGNAME", v);
         try e.put("DBUS_SESSION_BUS_ADDRESS", try std.fmt.allocPrint(s.a, "unix:path={s}/bus", .{s.rt}));

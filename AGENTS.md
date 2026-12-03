@@ -20,9 +20,10 @@ asking. Stop and report to Arthur instead of proceeding when:
 - passing the bench gate would require rewriting `bench/baseline.json`. Use
   `--write-baseline` only for a new scenario or at his request, never to clear
   a regression;
-- a task needs `zig build calibrate-tokens`, or `evals/run.ps1` or
-  `evals/night.ps1` without `-DryRun`: they call `claude -p` on his Claude
-  Code subscription. The final campaign of the background PRD (US-063) is
+- a task needs `zig build calibrate-tokens`, or `evals/run.ps1`,
+  `evals/night.ps1` or `zig build evals` without `-DryRun` (`--dry-run`):
+  they call `claude -p` on his Claude Code subscription. The Linux
+  campaign (US-118) is his to start too. The final campaign of the background PRD (US-063) is
   his to start, one night, through `evals/night.ps1`. There is no Anthropic
   API key: never add a step that needs `ANTHROPIC_API_KEY` or direct API
   calls.
@@ -63,6 +64,7 @@ Every change keeps these product invariants (PRD FR-07 to FR-18):
 | `zig build run -- selftest --background` | Background mode (EP-011): each `bg-*` control acts on a covered, inactive test window through the `--mode background` server and requires its effect plus an unchanged foreground, keyboard focus, cursor and clipboard and no injected event; 1,000 actions with 0 violation (`bg-loop`); a witness a11y click that the detector must flag (`bg-must-catch`). Cohabitation (EP-012): the pause shortcut and the ignored mouse and Escape (`bg-kill-*`), the label (`bg-indicator*`), settling and waits on change events (`bg-settle-*`, `bg-events-cpu`, `bg-find-*`; `bg-settle-xaml` on Calculator's UI Automation events, `bg-events-learn` on the subscription learned from changes without an event), the foreground guard (`bg-guard-*`: restored from the foreground event while the user types, left alone after a gesture that changes the foreground window, restored for a dialog that comes after the action returned). Complete semantic actions (EP-013): `bg-check`, `bg-uncheck`, `bg-legacy`, `bg-scroll`, `bg-scroll-ancestor`, `bg-range`, `bg-select-name`, `bg-wait-enabled`, `bg-auto-scroll` each require the effect read from Win32, the verdict on the first line of the result and an unchanged session; `bg-verdict` budgets the read-back (< 10 ms p95). Targeted perception (EP-014): `bg-tree-root` (a subtree with the whole tree's ids, `depth`, `root` within the whole tree's p95), `bg-reread` (`ui_find id:` against the state Win32 gives, < 10 ms p95), `bg-occluded` (the flag under the decoy, gone with a 16 px strip that Win32 hit-tests), `bg-occlusion-cost` (< 1 ms p95 with 50 more windows above the target). Visual pass (EP-015): `bg-capture` (`screenshot` gives the covered window's own pixels, read against what Win32 says of its controls), `bg-capture-password` (the field black in `screenshot` and in a `zoom` on it, while the raw capture shows it), `bg-capture-marks` (`ui_tree marks` draws the ids on that image), `bg-observe-shot` (`ui_act` with `observe: screenshot` returns that same image of the target), `bg-capture-hung` (a window whose thread is stopped is refused by the 200 ms check, never captured). Native selection (EP-017): `bg-select-native` (the drop-down list takes an entry by name closed: one `CBN_SELCHANGE` with its control id, no `CBN_DROPDOWN`, < 5 ms p95 over 30 selections), `bg-select-notify` (one `LBN_SELCHANGE` after Select on a list box entry), `bg-select-winforms` (a WinForms combo box of another process raises SelectedIndexChanged once; skipped without the .NET Framework compiler) |
 | `zig build bench -- <app>` | One application scenario (`notepad`, `notepad-menu`, `explorer`, `settings`, `calculator`, `chrome`, `chrome-text`, `firefox`, `firefox-msaa`, `vscode`): opens the app, times `ui_tree`, closes it; `app_launch` launches Calculator and a document through `app_launch` and places and closes them with `window_set` (close Calculator first); figures in `bench/apps.md` |
 | `pwsh -NoProfile -Command "& ./evals/run.ps1 -DryRun"` | US-016, US-037 and US-062 tasks (`-Suite existing`, `parity` or `background`): scripted setup, final-state check and cleanup without `claude -p`, after checking that no parity or background prompt names a tool; a harness failure exits with code 1. A background task runs under the decoy while a witness samples the foreground, the keyboard focus, the cursor and the clipboard every 50 ms and counts injected input: it must stay silent. `-Solve` also plays each parity task's scripted solution, and each background task's through `neo-compute --mode background` (`-Modes background`), which its check must accept, and proves once that a moved cursor and a lost foreground are each refused. Without `-DryRun` it runs the campaign (see Boundaries) and refuses uncommitted changes under `evals/windows`; `evals/report.ps1` writes `evals/reports/<date>.md` |
+| `zig build evals -- --dry-run [--suite existing\|parity\|background] [--solve] [--tasks a,b] [--reps n]` | Linux (EP-031): the tasks of `evals/linux/tasks.json`, played by `evals/linux/tasks.zig`, in a `gnome` test session in French (`linux-session --lang fr_FR.UTF-8`) that the harness (`tools/evals/`) starts. An agent in the session (`neo-compute eval-agent`, `src/backend/linux/gnome/eval_agent.zig`) installs the extension, opens and closes the task apps, runs the decoy and the witness of US-100 (`bg_witness.zig`) and plays setup input; the server under test is the ReleaseFast `neo-compute` through `linux-session exec`, `--mode a11y` and `vision` for `existing` and `parity`, `background` under the decoy. It checks that no `parity` or `background` prompt names a tool, that the final state fails before each task, then cleans up; `--solve` plays each scripted solution, which its check must accept, and on the first `background` one proves that a 6 px pointer move and a lost focus are each refused. Results in `evals/results/<stamp>-linux/` (`runs.jsonl`, `report.md`); a harness failure exits with code 1. Without `--dry-run` it is the campaign (see Boundaries): it refuses uncommitted changes under `evals/linux`, runs `claude -p` and writes `evals/reports/<date>-linux.md` (`--report <stamp>` rewrites it) |
 | `pwsh evals/night.ps1 -DryRun -SkipGates` | The unattended night of US-063 without `claude -p` and without its gates: the campaign's dry run through `run.ps1 -StopOnDisturbance`, in `evals/results/<stamp>/` with `night.log`. Without `-SkipGates` it first plays `selftest`, `selftest --background`, the bench and the full dry run (`gates.json`, read by `report.ps1`). Without `-DryRun` it is the campaign itself (see Boundaries): it refuses a modified worktree, keeps the machine awake, stops with exit code 3 on a locked session or a physical input, and resumes with `-Resume <stamp>` |
 
 A story is done when its PRD acceptance criteria hold and the first five
@@ -340,10 +342,18 @@ cursor by 6 px once. Run them one at a time.
   one too, so the extension drops `FLAG_REPEATED` activations. Mutter
   reports a covered window `suspended` (3) about 3.5 s after it is
   hidden, and keeps reporting it once a ScreenCast stream makes its client
-  draw again: only an unrecorded one is `Layer.suspended`. Mutter's focus
-  stealing prevention already keeps a window a covered client opens
-  without a token out of the focus: the guard is proven by a simulated
-  focus take (`SimulateGesture`). GTK 4 drops a button activation that
+  draw again: only an unrecorded one is `Layer.suspended`. Mutter focuses a
+  new top-level window that brings no activation information ("no
+  information about window found" in `window.c`), while a dialog takes
+  its parent's user time and stays out of the focus when the user typed
+  since; so a background `app_launch` first asks the extension to keep
+  the launched processes' windows behind (`KeepBehind`): its map handler
+  runs before Mutter's focus call and hides the window, which Mutter then
+  does not focus, and shows it below the focused one before the redraw
+  (decision 0014, amendment of 2026-12-03). The witness counts each focus
+  change the extension sees and each time the decoy's client stops being
+  active: a sample every 50 ms misses a focus given back in 20 ms. The
+  guard is proven by a simulated focus take (`SimulateGesture`). GTK 4 drops a button activation that
   comes within 250 ms of the previous one: a loop that counts effects does
   not use `invoke` on a button.
 - KDE desktop (EP-027, `src/backend/linux/kde/`, decision 0014 "Mesures

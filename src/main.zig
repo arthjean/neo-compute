@@ -180,6 +180,9 @@ pub fn main(init: std.process.Init) !u8 {
         defer stderr.interface.flush() catch {};
         return Backend.kdeProbe(init.gpa, init.io, init.environ_map, &stderr.interface, args[2..]);
     }
+    // Started by the Linux eval harness only (US-116): its hands and eyes
+    // in a gnome test session, on a pipe of the harness.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "eval-agent") and @hasDecl(Backend, "evalAgent")) return Backend.evalAgent(init.gpa, init.io, init.environ_map);
     // Started by selftest only: a still window of another process (US-032 wait CPU).
     if (args.len > 1 and std.mem.eql(u8, args[1], "selftest-still") and @hasDecl(Backend, "stillWindow")) return Backend.stillWindow(args[2..]);
 

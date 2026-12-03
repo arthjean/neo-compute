@@ -66,7 +66,10 @@
       (0: none), the pointer (stage coordinates), the changes of the
       clipboard's owner since the extension's start, and the switches of
       Mutter's last input device to a virtual device other than the one
-      WitnessMark named, with the last such device's name.
+      WitnessMark named, with the last such device's name, and the
+      changes of the focused window since the extension's start, each
+      counted as it happens (a sample every 50 ms misses one given back
+      within 20 ms).
     -->
     <method name="Witness">
       <arg name="focus" type="t" direction="out"/>
@@ -75,6 +78,25 @@
       <arg name="clipboard" type="u" direction="out"/>
       <arg name="foreign" type="u" direction="out"/>
       <arg name="device" type="s" direction="out"/>
+      <arg name="focus_changes" type="u" direction="out"/>
+    </method>
+    <!--
+      A window KeepBehind kept out of the focus, as the user sees it: on
+      the active workspace, minimized, its actor's opacity (0 to 255) and
+      horizontal and vertical scale, whether it stacks below the focused
+      window; and how many windows KeepBehind kept since the extension's
+      start, how many of them by minimizing (a single workspace).
+    -->
+    <method name="KeptWindow">
+      <arg name="id" type="t" direction="in"/>
+      <arg name="on_active" type="b" direction="out"/>
+      <arg name="minimized" type="b" direction="out"/>
+      <arg name="opacity" type="u" direction="out"/>
+      <arg name="scale_x" type="d" direction="out"/>
+      <arg name="scale_y" type="d" direction="out"/>
+      <arg name="below_focus" type="b" direction="out"/>
+      <arg name="kept" type="u" direction="out"/>
+      <arg name="minimized_kept" type="u" direction="out"/>
     </method>
     <!--
       Names Mutter's last input device the user's (the selftest's own

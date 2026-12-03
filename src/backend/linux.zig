@@ -348,6 +348,8 @@ pub const Linux = struct {
 
     /// `neo-compute token-probe` (US-101): where a focus change comes from.
     pub const tokenProbe = @import("linux/gnome/token_probe.zig").run;
+    /// US-116: the eval harness's agent in a gnome test session.
+    pub const evalAgent = @import("linux/gnome/eval_agent.zig").run;
 
     /// `neo-compute occlusion-probe linux` (US-114, A31): whether the tree
     /// of a covered Chrome follows the actions sent to it.
@@ -2280,12 +2282,30 @@ pub const Linux = struct {
     pub fn launchApp(self: *Linux, arena: std.mem.Allocator, app: apps.App, show: apps.Show, cancel: *const std.atomic.Value(bool)) apps.Launch {
         _ = cancel;
         const id = std.mem.concat(arena, u8, &.{ app.aumid, ".desktop" }) catch return .{ .unavailable = out_of_memory };
+        self.keepBehind(show);
         return self.launchedBy(started(launch.request(arena, .{ .id = id, .chromium_a11y = true })), show);
     }
 
-    /// GNOME focuses every new window (audit 4.1: 21 of 21): in background
-    /// mode the guard learns the launched process, whose window it then
-    /// sends back behind the user's (US-101).
+    /// Mutter focuses every new window that brings no activation
+    /// information (decision 0014, amendment of 2026-12-03: 19 and 20 of 20
+    /// launches): in background mode, before the launcher starts anything,
+    /// the extension is told to keep out of the focus the windows of every
+    /// process the launcher starts until the launch's wait and the guard's
+    /// linger are over (US-123). A gesture of the user to one of them ends
+    /// it. The guard stays armed behind it.
+    fn keepBehind(self: *Linux, show: apps.Show) void {
+        if (show != .no_activate) return;
+        const g = if (self.gnome) |*g| g else return;
+        const pid = launch.launcherPid() orelse return;
+        _ = g.keepBehind(pid, keep_behind_ms);
+    }
+
+    /// `app_launch` waits 10 s at most for the window, then the guard
+    /// lingers `guard.linger_ms`.
+    const keep_behind_ms = 10_000 + guard.linger_ms;
+
+    /// The guard learns the launched process: a window of it that took the
+    /// focus anyway is sent back behind the user's (US-101).
     fn launchedBy(self: *Linux, l: apps.Launch, show: apps.Show) apps.Launch {
         if (show == .no_activate) switch (l) {
             .ok => |pid| if (pid) |p| self.fg.launched(p),
@@ -2312,6 +2332,7 @@ pub const Linux = struct {
         if (doc.kind == .missing) return .{ .unavailable = std.fmt.allocPrint(arena, "Introuvable : {s}. Vérifie le chemin d'un fichier ou d'un dossier existant.", .{path}) catch out_of_memory };
         if (doc.program) |what| return .{ .unavailable = core.launch.deniedMessage(arena, what) };
         const app = doc.app orelse return .{ .unavailable = core.launch.noApplication(arena, doc.type) };
+        self.keepBehind(show);
         return self.launchedBy(started(launch.request(arena, .{ .id = app.id, .args = &.{doc.full}, .chromium_a11y = true })), show);
     }
 
