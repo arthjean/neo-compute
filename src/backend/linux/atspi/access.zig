@@ -931,7 +931,7 @@ pub const Access = struct {
             .select => {
                 // A GTK 3 combo box takes the item's index in its own
                 // Selection; its menu's SelectChild only highlights the item.
-                if (info.combo != 0 and info.index >= 0) if (self.table.get(arena, info.combo)) |combo| if (combo.info.ifs.selection) {
+                if (info.toolkit == .gtk and info.combo != 0 and info.index >= 0) if (self.table.get(arena, info.combo)) |combo| if (combo.info.ifs.selection) {
                     _ = self.bus.callTyped(arena, combo.ref.name, combo.ref.path, selection.SelectChild, .{info.index}, struct { bool }, act_ms) catch |e| return opError(&self.bus, e);
                     return .ok;
                 };
