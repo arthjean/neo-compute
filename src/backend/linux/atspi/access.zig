@@ -223,12 +223,12 @@ pub const Access = struct {
         return a;
     }
 
-    /// The toolkit of the application `name`, read once.
     /// The logical origin of the `WINDOW` coordinates of `name`'s elements.
     fn originOf(self: *Access, name: []const u8, p: Place) Rect {
         return if (self.appOf(name).from_buffer) p.buffer else p.frame;
     }
 
+    /// The toolkit of the application `name`, read once.
     fn toolkit(self: *Access, arena: Allocator, name: []const u8) refs.Toolkit {
         const a = self.appOf(name);
         if (a.pid != 0) return a.toolkit;

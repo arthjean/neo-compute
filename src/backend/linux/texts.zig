@@ -60,11 +60,11 @@ pub const background_descriptions = struct {
     pub const ui_tree = "Accessibility tree of the target window (window, else the last one named or launched), one line per element id; since=last: changes only.";
 };
 
-/// `app_launch` with a name no desktop entry matches (US-099): the catalog
-/// is the session's desktop entries, not a Start menu.
 /// A covered Chromium window (US-114, decision 0014, A31): Mutter makes
 /// its client draw while a window capture records it, which a 16 px strip
 /// cannot do under a full-screen window.
 pub const chromium_covered = "Fenêtre recouverte : Chromium suspend son rendu, l'arbre peut être figé. Prends une capture de la fenêtre (screenshot avec window) : tant qu'elle reste enregistrée, la fenêtre se redessine. Sinon, déplace-la avec window_set pour qu'une bande d'au moins 16 px reste visible.";
 pub const chromium_lag_refusal = "Précondition non remplie : {s} est dans une page Chromium recouverte, dont l'arbre a une action de retard : son état lu n'est pas le sien. Prends une capture de la fenêtre (screenshot avec window), qui la fait redessiner, puis réessaie. Aucune action exécutée.";
+/// `app_launch` with a name no desktop entry matches (US-099): the catalog
+/// is the session's desktop entries, not a Start menu.
 pub const app_not_found = "Aucune application « {s} » parmi les entrées .desktop de la session : vérifie le nom ou passe l'identifiant de son fichier .desktop";

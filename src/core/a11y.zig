@@ -1173,12 +1173,6 @@ pub fn act(ctx: anytype, id_text: []const u8, action: uitree.Action, value: ?[]c
 const unverifiable_text = "délivré, effet non vérifiable";
 const lag_refusal = "Précondition non remplie : {s} est dans une page Chromium recouverte, dont l'arbre a une action de retard : son état lu n'est pas le sien. Laisse une bande d'au moins 16 px visible avec window_set, puis réessaie. Aucune action exécutée.";
 
-/// Whether `window` is a covered Chromium window whose tree is not known
-/// current (US-066): the case of the frozen-tree line.
-/// The frozen line of a window whose tree is one action behind, null for
-/// one whose tree is current: a covered Chromium window (US-066), and,
-/// where the backend measured it, a minimized one (US-114: under Mutter 8
-/// of 10 reads behind the truth, 1 of 10 effects shown, as covered).
 /// How to make a covered Chromium window's tree current: the backend's
 /// texts say it where the remedy differs (GNOME: a window capture, whose
 /// stream makes it draw), Windows' 16 px strip by default.
@@ -1192,6 +1186,12 @@ fn lagRefusal(comptime Backend: type) []const u8 {
     return lag_refusal;
 }
 
+/// Whether `window` is a covered Chromium window whose tree is not known
+/// current (US-066): the case of the frozen-tree line.
+/// The frozen line of a window whose tree is one action behind, null for
+/// one whose tree is current: a covered Chromium window (US-066), and,
+/// where the backend measured it, a minimized one (US-114: under Mutter 8
+/// of 10 reads behind the truth, 1 of 10 effects shown, as covered).
 fn lagsBehind(ctx: anytype, window: u64) ?[]const u8 {
     const o = occlusion(ctx, window);
     const line = o.frozen orelse return null;
