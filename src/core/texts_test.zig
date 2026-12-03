@@ -102,3 +102,11 @@ test "an application no desktop entry names is answered in the Linux words" {
     try expectNoWindowsWord(LinuxShape.texts.app_not_found);
     try testing.expect(std.mem.indexOf(u8, LinuxShape.texts.app_not_found, "{s}") != null);
 }
+
+test "a covered Chromium page is answered with the Linux remedy" {
+    try expectNoWindowsWord(LinuxShape.texts.chromium_covered);
+    try expectNoWindowsWord(LinuxShape.texts.chromium_lag_refusal);
+    try testing.expect(std.mem.indexOf(u8, LinuxShape.texts.chromium_covered, "screenshot avec window") != null);
+    try testing.expect(std.mem.indexOf(u8, LinuxShape.texts.chromium_lag_refusal, "{s}") != null);
+    try testing.expect(std.mem.endsWith(u8, LinuxShape.texts.chromium_lag_refusal, "Aucune action exécutée."));
+}

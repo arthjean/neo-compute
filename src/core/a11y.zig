@@ -124,7 +124,7 @@ pub fn occlusionIn(ctx: anytype, layers: []const display.Layer, window: u64) Occ
     // 10 without; under KWin always, 10 of 10).
     const tracks = target.chromium and !target.draws_covered and !rendersCovered(ctx, window);
     const occluded = coveredIn(ctx.arena, layers, at, ctx.backend.displays(), tracks);
-    return .{ .occluded = occluded, .frozen = if (occluded and tracks) frozen_covered else null };
+    return .{ .occluded = occluded, .frozen = if (occluded and tracks) coveredLine(@TypeOf(ctx.backend.*)) else null };
 }
 
 pub fn layerIndex(layers: []const display.Layer, window: u64) ?usize {
@@ -1149,8 +1149,8 @@ pub fn act(ctx: anytype, id_text: []const u8, action: uitree.Action, value: ?[]c
     const lagging = lag_line != null;
     const t: Elem = .{ .window = owner.window, .key = owner.key, .tree = owner.tree, .name = name, .web = owner.web, .lagging = lagging };
     ctx.session.verify_ns = 0;
-    if (lagging and (action == .check or action == .uncheck)) return Result.err(fmt(ctx.arena, lag_refusal, .{name}));
-    var out: Outcome = .{ .lagging = lagging, .lag_line = lag_line orelse frozen_covered };
+    if (lagging and (action == .check or action == .uncheck)) return Result.err(fmt(ctx.arena, lagRefusal(@TypeOf(ctx.backend.*)), .{name}));
+    var out: Outcome = .{ .lagging = lagging, .lag_line = lag_line orelse coveredLine(@TypeOf(ctx.backend.*)) };
     const live = switch (ready(ctx, t, action, &out)) {
         .ok => |l| l,
         .stop => |r| return r,
@@ -1179,6 +1179,19 @@ const lag_refusal = "Précondition non remplie : {s} est dans une page Chromium 
 /// one whose tree is current: a covered Chromium window (US-066), and,
 /// where the backend measured it, a minimized one (US-114: under Mutter 8
 /// of 10 reads behind the truth, 1 of 10 effects shown, as covered).
+/// How to make a covered Chromium window's tree current: the backend's
+/// texts say it where the remedy differs (GNOME: a window capture, whose
+/// stream makes it draw), Windows' 16 px strip by default.
+fn coveredLine(comptime Backend: type) []const u8 {
+    if (@hasDecl(Backend, "texts") and @hasDecl(Backend.texts, "chromium_covered")) return Backend.texts.chromium_covered;
+    return frozen_covered;
+}
+
+fn lagRefusal(comptime Backend: type) []const u8 {
+    if (@hasDecl(Backend, "texts") and @hasDecl(Backend.texts, "chromium_lag_refusal")) return Backend.texts.chromium_lag_refusal;
+    return lag_refusal;
+}
+
 fn lagsBehind(ctx: anytype, window: u64) ?[]const u8 {
     const o = occlusion(ctx, window);
     const line = o.frozen orelse return null;
