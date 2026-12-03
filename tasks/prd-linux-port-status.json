@@ -105,7 +105,7 @@
     {
       "id": "EP-031",
       "title": "Évals Linux",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "stories_total": 4,
       "stories_done": 0
@@ -1023,7 +1023,7 @@
       "id": "US-118",
       "title": "Campagne Linux",
       "epic": "EP-031",
-      "status": "BLOCKED",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "size": "S",
       "blocked_by": [
@@ -1034,7 +1034,7 @@
         "US-123"
       ],
       "started_at": "2026-12-02",
-      "completed_at": null,
+      "completed_at": "2026-12-03",
       "reviewed_at": null
     },
     {

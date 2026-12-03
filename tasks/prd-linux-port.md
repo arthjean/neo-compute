@@ -1333,10 +1333,10 @@ Rejouer les suites d'évals sous Linux dans une session GNOME isolée, avec un t
 **Dependencies:** Blocked by US-117, US-123, US-115, US-104, US-114
 
 **Acceptance Criteria:**
-- [ ] Arthur lance `zig build evals -- --suite existing`, puis `parity` et `background`, sur son abonnement, une fois les gates passés.
-- [ ] `evals/reports/<date>-linux.md` donne par suite : taux de réussite, tokens médians par delta, violations du témoin et fuites canari. Il les compare à la dernière campagne Windows.
-- [ ] Les cibles de Success Metrics sont évaluées dans le rapport : ≥ 95 % sur `existing`, ≥ 85 % sur `background`, 0 violation, 0 fuite.
-- [ ] Étant donné une cible manquée, alors le rapport liste les tâches en échec avec leur cause, et une question est ajoutée à Open Questions.
+- [x] Arthur lance `zig build evals -- --suite existing`, puis `parity` et `background`, sur son abonnement, une fois les gates passés.
+- [x] `evals/reports/<date>-linux.md` donne par suite : taux de réussite, tokens médians par delta, violations du témoin et fuites canari. Il les compare à la dernière campagne Windows.
+- [x] Les cibles de Success Metrics sont évaluées dans le rapport : ≥ 95 % sur `existing`, ≥ 85 % sur `background`, 0 violation, 0 fuite.
+- [x] Étant donné une cible manquée, alors le rapport liste les tâches en échec avec leur cause, et une question est ajoutée à Open Questions.
 
 ---
 
